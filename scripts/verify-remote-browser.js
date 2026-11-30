@@ -7,8 +7,7 @@ const hash = async bytes => "sha256:" + btoa(String.fromCharCode(...new Uint8Arr
 
 async function verifyRemote(instance, signal) {
   const remote = instance.remote.getBucket();
-  try { await remote.watchFeed({ signal }); throw new Error("Expected feed transport to be unavailable"); }
-  catch (error) { check(error.code === "FEED_TRANSPORT_UNAVAILABLE", "Unexpected watchFeed result"); }
+  const watch = await remote.watchFeed({ signal });
   const initial = await remote.getIndex({ signal });
   await remote.listFeed({ cursor: initial.feedCursor, signal });
   const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt"]);
@@ -54,13 +53,18 @@ async function verifyRemote(instance, signal) {
     cursor = page.cursor;
   }
   check(discovered.get(objectId) === versions.at(-1), "Index/feed did not find the current version");
+  let hintSeen = false;
+  for await (const hint of watch) {
+    if (hint.objectId === objectId) { hintSeen = true; break; }
+  }
+  check(hintSeen, "Watch feed did not find the committed object");
   await instance.disconnect();
   check(instance.state === "disconnected", "Disconnect failed");
   try { await remote.getIndex({ signal }); throw new Error("Expected NOT_AUTHORIZED"); }
   catch (error) { check(error.code === "NOT_AUTHORIZED", "Disconnected Remote must reject"); }
   return { objectId, versions, initialCursor: initial.feedCursor, ancestry: current.history, unknownHistory,
     historyPages: [first.history, last.history], feedEntries, casRejected: true,
-    cloudHeadVerified: current.versionId === versions.at(-1), feedTransportUnavailable: true };
+    cloudHeadVerified: current.versionId === versions.at(-1), feedHintVerified: true };
 }
 
 // __MYFIELD_TEST_AUTH_URL__ is defined by scripts/verify-remote.mjs.

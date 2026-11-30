@@ -147,18 +147,14 @@ splitting files across objects.
 | `instance.importKey(key, { bucketGrant, apiUrl }?)` | Save an existing key and optionally its saved grant for the default bucket. |
 | `instance.removeKey()` | Remove the identity and dependent authorization. |
 
-For migration, pass an issued [`BucketGrant`](./api/BucketGrant.md) and the API
-origin from trusted app configuration. The grant must target the original device
-and default bucket and have at least one `read` or `write` capability. Its
-`grantRecordId` and `keyId` use `ar_` and `bk_` respectively, each followed by
-32 lowercase hex characters. The envelope must match the grant's bucket, key,
-and target identity.
+To migrate an existing authorization, pass the issued [`BucketGrant`](./api/BucketGrant.md)
+and a trusted `apiUrl`. The grant and its key envelope must match the original device
+and default bucket, with at least one `read` or `write` capability. Grant and key IDs
+use `ar_` and `bk_` followed by 32 lowercase hex characters.
 
-Use an absolute HTTP(S) API origin without credentials, a query, or a fragment.
-The SDK also accepts the `/v1/api/sync` path and normalizes it to the origin.
-The SDK fills in a missing grant for the same saved device key and preserves any
-existing SDK authorization. Call `resume()` to verify the grant with the server
-and obtain a session.
+Use an absolute HTTP(S) origin or its `/v1/api/sync` URL, without credentials, query,
+or fragment. Import fills in a missing grant for the same key and preserves existing
+SDK authorization. Call `resume()` to verify access and obtain a session.
 
 [`InstanceKey`](../types/index.d.ts) contains instanceId, signing/wrapping public JWKs,
 nonextractable private CryptoKeys and createdAt.
@@ -166,12 +162,11 @@ nonextractable private CryptoKeys and createdAt.
 | Error | Meaning |
 | --- | --- |
 | `INVALID_INPUT` | The key or import options have an invalid shape. |
-| `KEY_EXISTS` | The key-only import found an existing identity, or the grant import found a different identity. |
-| `INVALID_STATE` | A connection is active or the saved device changed during grant import. |
-| `INVALID_INSTANCE_KEY` | Damaged stored identity. The connection cannot resume with those records. |
-| `NOT_AUTHORIZED` | The import has an incompatible grant or unsupported API URL, or the server rejected the authorization during `resume()`. |
+| `KEY_EXISTS` | Creation or key-only import found an existing key. Grant import found a different key. |
+| `INVALID_STATE` | Key changes require disconnected Instance and Local connections. Also reported if the saved key changes during grant import. |
+| `INVALID_INSTANCE_KEY` | Damaged records: getKey/connect reject; resume returns disconnected and reports the error through state. |
+| `NOT_AUTHORIZED` | Import found an incompatible grant or unsupported API URL, or `resume()` was denied. |
 | `AbortError` | A disconnect interrupted grant import. |
-
 
 ## Connection API
 
@@ -299,7 +294,7 @@ All Remote requests support cancellation with `{ signal }` and do not automatica
 | `listFeed({cursor, limit})` | One page of entries, `cursor`, `hasMore`. |
 | `getCurrent(id, {knownVersionId})` | Current head with ancestry evidence in `history`. |
 | `listVersions(id, versionId, {cursor, limit})` | Metadata plus `history` and `nextCursor`. |
-| `watchFeed()` | Rejects with `FEED_TRANSPORT_UNAVAILABLE` without making a network request. |
+| `watchFeed({ signal })` | Resolves when ready and yields `{objectId, versionId}` hints. |
 
 Cursors are opaque; null or omitted starts at the beginning. Read feed pages from
 `index.feedCursor` while `hasMore`. For `listVersions`, keep the same object/version
@@ -309,6 +304,16 @@ With `knownVersionId`, `getCurrent` returns newest-first ancestry evidence: a no
 `history` proves ancestry, `[]` means no stored proof, and `null` means incomplete
 evidence. `listVersions` lists committed versions, not a complete parent graph.
 
-This version removes SSE to reduce cloud sync costs. Applications can use
-`listFeed` or check a known object's head with `getCurrent`. A later version
-will support real-time notifications over WebSocket.
+Await `watchFeed()` before catching up. Each hint prompts another catch-up.
+This release uses HTTP polling. Quiet polls back off from 1 minute to 1 hour.
+Updates reset the delay. Browser polling waits for a visible, focused, online
+page and checks on return. Temporary failures back off and honor `Retry-After`.
+Abort or close the stream to stop. A terminal error ends the subscription.
+
+```js
+const stream = await remote.watchFeed({ signal });
+// Catch up the feed before consuming hints.
+for await (const hint of stream) {
+  console.log(hint.objectId, hint.versionId);
+}
+```

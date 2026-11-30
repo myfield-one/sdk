@@ -1,4 +1,4 @@
-import { watchFeedUnavailable } from "./feed.ts";
+import { watchHttpFeed } from "./feed.ts";
 import { normalizeBucketGrant } from "../auth/authorization.ts";
 import { createAuthorizationFlow } from "../auth/flow.ts";
 import { createInstanceAuthClient, type InstanceAuthClient, type InstanceAuthContext } from "../auth/instance.ts";
@@ -384,7 +384,14 @@ export function createInstanceConnection(deps: {
     getIndex: (...args) => invoke(bucket => bucket.getIndex(...args)),
     listFeed: (...args) => invoke(bucket => bucket.listFeed(...args)),
     listVersions: (...args) => invoke(bucket => bucket.listVersions(...args)),
-    watchFeed: watchFeedUnavailable,
+    async watchFeed(options) {
+      const { client, controller } = requireConnection();
+      const bucket = client.getBucket();
+      return watchHttpFeed({
+        getIndex: request => handleOperation(controller, () => bucket.getIndex(request)),
+        listFeed: request => handleOperation(controller, () => bucket.listFeed(request)),
+      }, options?.signal, controller.signal);
+    },
   };
 
   function start(prompt: boolean, args: unknown[]): Promise<ConnectionState> {

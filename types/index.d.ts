@@ -352,7 +352,7 @@ export declare interface RemoteBucket {
     getIndex(options?: RequestOptions): Promise<BucketIndex>;
     /** Reads a feed page; continue from cursor while hasMore is true. */
     listFeed(options?: PageOptions): Promise<FeedPage>;
-    /** Rejects with FEED_TRANSPORT_UNAVAILABLE without making a request. Use listFeed to check for changes over HTTP. */
+    /** Resolves when the change feed is ready. Abort or close the stream to stop. */
     watchFeed(options?: RequestOptions): Promise<AsyncGenerator<FeedHint>>;
 }
 

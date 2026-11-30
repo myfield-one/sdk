@@ -113,14 +113,90 @@ test("invalid pagination fails before HTTP without imposing a Worker maximum", a
   }
   assert.equal(calls.length, 0);
 });
-test("watchFeed reports unavailable without fetching or obtaining credentials", async () => {
-  const remote = createRemoteClient({
-    apiBase: "https://api.example.com", bucketId: "bucket", mfid: "alias",
-    getCredential: () => assert.fail("Credentials should not be requested"),
-    fetch: async () => assert.fail("HTTP should not run"),
-  }).getBucket();
-  const signal = AbortSignal.abort();
-  await assert.rejects(remote.watchFeed(), code("FEED_TRANSPORT_UNAVAILABLE"));
-  await assert.rejects(remote.watchFeed({ signal }), error =>
-    error.code === "FEED_TRANSPORT_UNAVAILABLE" && !error.retryable && error.status === undefined);
+test("watchFeed is ready after the snapshot and follows the HTTP cursor across pages", async () => {
+  const { remote, calls } = setup(call => {
+    if (call.url.pathname.endsWith("objects:index")) {
+      return Response.json({ bucketId: "bucket", objects: [hint], feedCursor: "snapshot", hasMoreFeed: true });
+    }
+    const cursor = call.url.searchParams.get("cursor");
+    if (cursor === "snapshot") return Response.json({
+      entries: [{ ...hint, versionId: "E" }, { ...hint, versionId: "F" }], cursor: "page:1", hasMore: true,
+    });
+    assert.equal(cursor, "page:1");
+    return Response.json({ entries: [{ ...hint, versionId: "G" }], cursor: "page:2", hasMore: false });
+  });
+  const stream = await remote.watchFeed();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(await stream.next(), { done: false, value: { ...hint, versionId: "F" } });
+  assert.deepEqual(await stream.next(), { done: false, value: { ...hint, versionId: "G" } });
+  const pending = stream.next();
+  await stream.return(undefined);
+  assert.equal((await pending).done, true);
+  assert.equal(calls.length, 3);
+  assert.ok(calls.every(call => !call.url.pathname.endsWith("/stream")));
+});
+
+test("watchFeed retries a temporary failure and backs off when the feed stays quiet", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  let poll = 0;
+  const { remote, calls } = setup(call => {
+    if (call.url.pathname.endsWith("objects:index")) {
+      return Response.json({ bucketId: "bucket", objects: [], feedCursor: "", hasMoreFeed: false });
+    }
+    poll++;
+    if (poll === 2) return Response.json({}, { status: 503, headers: { "Retry-After": "180" } });
+    return Response.json({ entries: poll === 3 ? [hint] : [], cursor: poll >= 3 ? "new" : "", hasMore: false });
+  });
+  const abort = new AbortController();
+  const stream = await remote.watchFeed({ signal: abort.signal });
+  const next = stream.next();
+  await flush();
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(59_999);
+  await flush();
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(calls.length, 3);
+  t.mock.timers.tick(179_999);
+  await flush();
+  assert.equal(calls.length, 3);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await next, { value: hint, done: false });
+  const pending = stream.next();
+  const rejected = assert.rejects(pending, { name: "AbortError" });
+  await flush();
+  t.mock.timers.tick(60_000);
+  await flush();
+  assert.equal(calls.length, 5);
+  abort.abort();
+  await rejected;
+});
+
+test("watchFeed wakes on return and cancels a pending poll when closed", async t => {
+  const page = new EventTarget();
+  let focused = false;
+  Object.assign(page, { visibilityState: "hidden", hasFocus: () => focused });
+  const browser = new EventTarget();
+  globalThis.document = page;
+  globalThis.window = browser;
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  const { remote, calls } = setup(call => {
+    if (call.url.pathname.endsWith("objects:index")) {
+      return Response.json({ bucketId: "bucket", objects: [], feedCursor: "", hasMoreFeed: false });
+    }
+    return Response.json({ entries: [hint], cursor: "changed", hasMore: false });
+  });
+  const feed = await remote.watchFeed();
+  const pending = feed.next();
+  assert.equal(calls.length, 1);
+  page.visibilityState = "visible";
+  focused = true;
+  browser.dispatchEvent(new Event("focus"));
+  assert.deepEqual(await pending, { value: hint, done: false });
+  const waiting = feed.next();
+  await feed.return(undefined);
+  assert.equal((await waiting).done, true);
+  assert.equal(calls.length, 2);
 });

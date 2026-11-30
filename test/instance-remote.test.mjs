@@ -112,7 +112,7 @@ test("initialization is inert, selects same-named bucket and validates namespace
   await assert.rejects(a.remote.getBucket().getIndex(), code("NOT_AUTHORIZED"));
   await assert.rejects(a.remote.getBucket().listFeed(), code("NOT_AUTHORIZED"));
   await assert.rejects(a.remote.getBucket().listVersions("note", "v1"), code("NOT_AUTHORIZED"));
-  await assert.rejects(a.remote.getBucket().watchFeed(), code("FEED_TRANSPORT_UNAVAILABLE"));
+  await assert.rejects(a.remote.getBucket().watchFeed(), code("NOT_AUTHORIZED"));
   await assert.rejects(a.connect({ authBase: "https://wrong.example/auth/" }), code("INVALID_INPUT"));
   assert.throws(() => a.remote.getBucket("other"), code("INVALID_INPUT"));
   assert.equal(opens, 0); assert.equal(env.calls.length, 0); assert.equal(env.opened.length, 0);
@@ -698,17 +698,21 @@ test("Instance forwards discovery methods using the authorized remote bucket", a
   assert.deepEqual((await remote.listVersions("note", "v1")).history, ["v1"]);
 });
 
-test("Instance reports unavailable feed without affecting connected HTTP operations", async t => {
+test("Instance feed authorization failure disconnects the SDK and cancels other watchers", async t => {
   const env = browser(t), instance = env.instance();
   const connecting = instance.connect(); await env.approve(); await connecting;
   const remote = instance.remote.getBucket();
-  const before = env.calls.length;
-  await assert.rejects(remote.watchFeed(), code("FEED_TRANSPORT_UNAVAILABLE"));
-  assert.equal(env.calls.length, before);
-  assert.equal(instance.state, "connected");
-  env.setHandler(() => Response.json({ versionId: null, headVersionMeta: null }));
-  assert.equal(await remote.getCurrent("note"), null);
-  assert.equal(env.calls.length, before + 1);
+  env.setHandler(call => {
+    if (call.url.pathname.endsWith("objects:index")) {
+      return Response.json({ bucketId: "app.example.com", objects: [], feedCursor: "ready", hasMoreFeed: false });
+    }
+    return Response.json({ code: "GRANT_REVOKED" }, { status: 403 });
+  });
+  const stream = await remote.watchFeed(), other = await remote.watchFeed();
+  await assert.rejects(stream.next(), code("NOT_AUTHORIZED"));
+  assert.equal(instance.state, "disconnected");
+  await assert.rejects(other.next(), code("NOT_AUTHORIZED"));
+  await assert.rejects(remote.getCurrent("note"), code("NOT_AUTHORIZED"));
 });
 
 for (const confirmed of [true, false])
