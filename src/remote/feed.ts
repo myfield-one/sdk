@@ -15,38 +15,20 @@ export function isFeedHint(value: unknown): value is FeedHint {
 const MIN_POLL_MS = 60_000;
 const MAX_POLL_MS = 60 * MIN_POLL_MS;
 
-function waitForPoll(delay: number, signal: AbortSignal, wakeOnReturn: boolean): Promise<void> {
+function waitForPoll(delay: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
-  const page = typeof document === "undefined" ? undefined : document;
-  const browser = typeof window === "undefined" || !window.addEventListener ? undefined : window;
-  const active = () => (!page || page.visibilityState === "visible" && page.hasFocus())
-    && (typeof navigator === "undefined" || navigator.onLine !== false);
-  if (!delay && active()) return Promise.resolve();
+  if (!delay) return Promise.resolve();
 
   return new Promise((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = Date.now() + delay;
-    const browserEvents = ["focus", "blur", "pageshow", "online", "offline"] as const;
-    const cleanup = () => {
-      clearTimeout(timer);
+    const timer = setTimeout(() => {
       signal.removeEventListener("abort", onAbort);
-      page?.removeEventListener("visibilitychange", onPageChange);
-      for (const event of browserEvents) browser?.removeEventListener(event, onPageChange);
-    };
-    const finish = () => { cleanup(); resolve(); };
-    const onAbort = () => { cleanup(); reject(signal.reason); };
-    const schedule = () => {
+      resolve();
+    }, delay);
+    const onAbort = () => {
       clearTimeout(timer);
-      if (active()) timer = setTimeout(finish, Math.max(0, deadline - Date.now()));
-    };
-    const onPageChange = () => {
-      if (active() && wakeOnReturn) finish();
-      else schedule();
+      reject(signal.reason);
     };
     signal.addEventListener("abort", onAbort, { once: true });
-    page?.addEventListener("visibilitychange", onPageChange);
-    for (const event of browserEvents) browser?.addEventListener(event, onPageChange);
-    schedule();
   });
 }
 
@@ -79,7 +61,7 @@ export async function watchHttpFeed(
     for (;;) {
       signal.throwIfAborted();
       try { return (await bucket.getIndex({ signal })).feedCursor; }
-      catch (error) { await waitForPoll(retryDelay(error), signal, false); }
+      catch (error) { await waitForPoll(retryDelay(error), signal); }
     }
   }
   try { cursor = await readCursor(); }
@@ -88,17 +70,15 @@ export async function watchHttpFeed(
   let closed = false;
   async function* hints(): AsyncGenerator<FeedHint> {
     let delay = 0;
-    let wakeOnReturn = true;
     let foundChanges = false;
     interval = MIN_POLL_MS;
     try {
       for (;;) {
-        await waitForPoll(delay, signal, wakeOnReturn);
+        await waitForPoll(delay, signal);
         let page;
         try { page = await bucket.listFeed({ cursor, signal }); }
         catch (error) {
           delay = retryDelay(error);
-          wakeOnReturn = false;
           continue;
         }
         signal.throwIfAborted();
@@ -112,7 +92,6 @@ export async function watchHttpFeed(
           signal.throwIfAborted();
           yield hint;
         }
-        wakeOnReturn = true;
         if (page.hasMore) {
           delay = 0;
         } else {

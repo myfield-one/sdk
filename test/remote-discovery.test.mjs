@@ -174,29 +174,51 @@ test("watchFeed retries a temporary failure and backs off when the feed stays qu
   await rejected;
 });
 
-test("watchFeed wakes on return and cancels a pending poll when closed", async t => {
-  const page = new EventTarget();
-  let focused = false;
-  Object.assign(page, { visibilityState: "hidden", hasFocus: () => focused });
+test("watchFeed polls on schedule regardless of browser events", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const page = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => true });
   const browser = new EventTarget();
-  globalThis.document = page;
-  globalThis.window = browser;
-  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "document", { value: page, configurable: true });
+  Object.defineProperty(globalThis, "window", { value: browser, configurable: true });
+  t.after(() => {
+    if (documentDescriptor) Object.defineProperty(globalThis, "document", documentDescriptor);
+    else delete globalThis.document;
+    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
+    else delete globalThis.window;
+  });
+
+  let polls = 0;
   const { remote, calls } = setup(call => {
     if (call.url.pathname.endsWith("objects:index")) {
-      return Response.json({ bucketId: "bucket", objects: [], feedCursor: "", hasMoreFeed: false });
+      return Response.json({ bucketId: "bucket", objects: [], feedCursor: "baseline", hasMoreFeed: false });
     }
-    return Response.json({ entries: [hint], cursor: "changed", hasMore: false });
+    polls++;
+    return Response.json(polls === 1
+      ? { entries: [], cursor: "baseline", hasMore: false }
+      : { entries: [hint], cursor: "changed", hasMore: false });
   });
   const feed = await remote.watchFeed();
-  const pending = feed.next();
-  assert.equal(calls.length, 1);
-  page.visibilityState = "visible";
-  focused = true;
-  browser.dispatchEvent(new Event("focus"));
-  assert.deepEqual(await pending, { value: hint, done: false });
+  t.after(() => feed.return(undefined));
+  const next = feed.next();
+  await flush();
+  assert.equal(calls.length, 2);
+
+  t.mock.timers.tick(59_999);
+  for (const event of ["focus", "pageshow", "online"]) browser.dispatchEvent(new Event(event));
+  page.dispatchEvent(new Event("visibilitychange"));
+  await flush();
+  assert.equal(calls.length, 2);
+
+  t.mock.timers.tick(1);
+  assert.deepEqual(await next, { value: hint, done: false });
+  assert.equal(calls.length, 3);
   const waiting = feed.next();
+  await flush();
   await feed.return(undefined);
   assert.equal((await waiting).done, true);
-  assert.equal(calls.length, 2);
+  t.mock.timers.tick(60_000);
+  assert.equal(calls.length, 3);
 });

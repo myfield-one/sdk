@@ -306,8 +306,8 @@ evidence. `listVersions` lists committed versions, not a complete parent graph.
 
 Await `watchFeed()` before catching up. Each hint prompts another catch-up.
 This release uses HTTP polling. Quiet polls back off from 1 minute to 1 hour.
-Updates reset the delay. Browser polling waits for a visible, focused, online
-page and checks on return. Temporary failures back off and honor `Retry-After`.
+Updates reset the delay. Apps handle any extra checks on page return or
+reconnect. Temporary failures back off and honor `Retry-After`.
 Abort or close the stream to stop. A terminal error ends the subscription.
 
 ```js
