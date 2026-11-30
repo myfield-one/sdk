@@ -1,7 +1,7 @@
 import { ClientError } from "../errors.ts";
 import { bytesToB64url, utf8Encode } from "../internal/encoding.ts";
 import { invalidResponse, readJson, isRecord, requireString, type RemoteRequest, type RequestOptions } from "./http.ts";
-import { openFeedStream, isFeedHint, type FeedHint } from "./feed.ts";
+import { watchFeedUnavailable, isFeedHint, type FeedHint } from "./feed.ts";
 export type { FeedHint } from "./feed.ts";
 
 /** Transport metadata. Application plaintext and private metadata must remain encrypted.
@@ -91,7 +91,7 @@ export interface RemoteBucket {
   getIndex(options?: RequestOptions): Promise<BucketIndex>;
   /** Reads a feed page; continue from cursor while hasMore is true. */
   listFeed(options?: PageOptions): Promise<FeedPage>;
-  /** Awaits subscription readiness and yields hints. Catch up after subscribing; no automatic reconnect. */
+  /** Rejects with FEED_TRANSPORT_UNAVAILABLE without making a request. Use listFeed to check for changes over HTTP. */
   watchFeed(options?: RequestOptions): Promise<AsyncGenerator<FeedHint>>;
 }
 
@@ -186,10 +186,7 @@ export function createBucketClient(request: RemoteRequest, bucketId: string): Re
         || typeof body.cursor !== "string" || typeof body.hasMore !== "boolean") throw invalidResponse(response);
       return body as FeedPage;
     },
-    async watchFeed(options = {}) {
-      const response = await request(`${root}/feed/stream`, { headers: { accept: "text/event-stream" }, signal: options.signal });
-      return openFeedStream(response, options.signal);
-    },
+    watchFeed: watchFeedUnavailable,
     async getPayload(objectId, versionId, options = {}) {
       return request(`${versionPath(objectId, versionId)}/payload`, { signal: options.signal });
     },

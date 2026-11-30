@@ -322,7 +322,7 @@ export declare interface RemoteBucket {
     getIndex(options?: RequestOptions): Promise<BucketIndex>;
     /** Reads a feed page; continue from cursor while hasMore is true. */
     listFeed(options?: PageOptions): Promise<FeedPage>;
-    /** Awaits subscription readiness and yields hints. Catch up after subscribing; no automatic reconnect. */
+    /** Rejects with FEED_TRANSPORT_UNAVAILABLE without making a request. Use listFeed to check for changes over HTTP. */
     watchFeed(options?: RequestOptions): Promise<AsyncGenerator<FeedHint>>;
 }
 

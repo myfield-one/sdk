@@ -182,7 +182,7 @@ Reads a feed page; continue from cursor while hasMore is true.
 
 > **watchFeed**(`options?`): `Promise`\<`AsyncGenerator`\<[`FeedHint`](FeedHint.md), `any`, `unknown`\>\>
 
-Awaits subscription readiness and yields hints. Catch up after subscribing; no automatic reconnect.
+Rejects with FEED_TRANSPORT_UNAVAILABLE without making a request. Use listFeed to check for changes over HTTP.
 
 #### Parameters
 

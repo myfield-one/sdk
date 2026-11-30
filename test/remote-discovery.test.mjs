@@ -5,10 +5,7 @@ import { createRemoteClient } from "../src/remote/client.ts";
 const meta = { objectId: "note", versionId: "D", parentVersionIds: ["C"], extra: true };
 const head = { versionId: "D", headVersionMeta: meta };
 const hint = { objectId: "note", versionId: "D" };
-const ready = "event: sync-ready\ndata: {}\n\n";
-const change = data => `event: sync-feed\ndata: ${JSON.stringify(data)}\n\n`;
 const code = expected => error => error.code === expected;
-const collect = async stream => { const values = []; for await (const value of stream) values.push(value); return values; };
 function setup(handler) {
   const calls = [];
   const remote = createRemoteClient({ apiBase: "https://api.example.com", bucketId: "bucket", mfid: "alias",
@@ -19,18 +16,6 @@ function setup(handler) {
   }).getBucket();
   return { remote, calls };
 }
-function stream(text, { close = true, bytes = false, contentType = "text/event-stream" } = {}) {
-  let controller, cancelled = 0;
-  const data = new TextEncoder().encode(text);
-  const body = new ReadableStream({ start(value) {
-    controller = value;
-    for (const chunk of bytes ? [...data].map(byte => new Uint8Array([byte])) : [data]) controller.enqueue(chunk);
-    if (close) controller.close();
-  }, cancel() { cancelled++; } });
-  return { response: new Response(body, { headers: { "content-type": contentType } }), body,
-    fail(error) { controller.error(error); }, cancelled: () => cancelled };
-}
-
 for (const history of [null, [], ["D", "C", "A"], ["D"]]) {
   test(`current preserves ancestry evidence ${JSON.stringify(history)}`, async () => {
     const value = { ...head, history };
@@ -128,84 +113,14 @@ test("invalid pagination fails before HTTP without imposing a Worker maximum", a
   }
   assert.equal(calls.length, 0);
 });
-test("watchFeed waits for readiness and exposes only normalized hints", async () => {
-  let controller;
-  const body = new ReadableStream({ start(value) { controller = value; } });
-  const { remote, calls } = setup(() => new Response(body, { headers: { "content-type": "text/event-stream" } }));
-  let opened = false;
-  const opening = remote.watchFeed().then(stream => { opened = true; return stream; });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(calls.length, 1); assert.equal(opened, false);
-  assert.equal(calls[0].headers.get("accept"), "text/event-stream");
-  controller.enqueue(new TextEncoder().encode(ready + 'event: future\ndata: not-json\n\n'
-    + change({ ...hint, bucketId: "bucket", changedAt: "now" })
-    + change({ entries: [hint, { objectId: "other", versionId: "E" }] })));
-  controller.close();
-  const iterator = await opening;
-  assert.equal(opened, true);
-  assert.deepEqual(await collect(iterator), [hint, hint, { objectId: "other", versionId: "E" }]);
-  assert.equal(body.locked, false); assert.equal(calls.length, 1);
-});
-for (const separator of ["\n", "\r", "\r\n"]) {
-  test(`stream handles byte-split UTF-8, multiline data and ${JSON.stringify(separator)} lines`, async () => {
-    const text = (': comment\nid: ignored\nevent: sync-ready\ndata: {}\n\n'
-      + 'event: sync-feed\ndata: {"objectId":"笔记",\ndata: "versionId":"D"}\n\n').replaceAll("\n", separator);
-    const source = stream(text, { bytes: true });
-    const { remote } = setup(() => source.response);
-    assert.deepEqual(await collect(await remote.watchFeed()), [{ objectId: "笔记", versionId: "D" }]);
-    assert.equal(source.body.locked, false);
-  });
-}
-for (const text of ["", change(hint), ready + 'event: sync-feed\ndata: broken\n\n', ready + change({ entries: [hint, {}] })]) {
-  test("malformed or unready stream fails without reconnecting", async () => {
-    const source = stream(text);
-    const { remote, calls } = setup(() => source.response);
-    await assert.rejects(async () => collect(await remote.watchFeed()), code("INVALID_RESPONSE"));
-    assert.equal(calls.length, 1); assert.equal(source.body.locked, false);
-  });
-}
-test("wrong stream content type cancels the unused body", async () => {
-  const source = stream("not SSE", { close: false, contentType: "application/json" });
-  const { remote } = setup(() => source.response);
-  await assert.rejects(remote.watchFeed(), code("INVALID_RESPONSE"));
-  assert.equal(source.cancelled(), 1); assert.equal(source.body.locked, false);
-});
-test("closing an opened stream before iteration cancels and releases its reader", async () => {
-  const source = stream(ready, { close: false });
-  const { remote, calls } = setup(() => source.response);
-  const iterator = await remote.watchFeed();
-  await iterator.return();
-  assert.equal(source.cancelled(), 1); assert.equal(source.body.locked, false); assert.equal(calls.length, 1);
-});
-test("abort during a pending read preserves its reason and cancels the reader", async () => {
-  const source = stream(ready, { close: false }), controller = new AbortController();
-  const { remote } = setup(() => source.response);
-  const iterator = await remote.watchFeed({ signal: controller.signal });
-  const pending = iterator.next(), reason = new DOMException("Cancelled", "AbortError");
-  controller.abort(reason);
-  await assert.rejects(pending, error => error === reason);
-  assert.equal(source.cancelled(), 1); assert.equal(source.body.locked, false);
-});
-test("abort while awaiting readiness rejects watchFeed and releases the reader", async () => {
-  const source = stream("", { close: false }), controller = new AbortController();
-  const { remote } = setup(() => source.response);
-  const opening = remote.watchFeed({ signal: controller.signal });
-  await new Promise(resolve => setImmediate(resolve));
-  const reason = new DOMException("Cancelled opening", "AbortError"); controller.abort(reason);
-  await assert.rejects(opening, error => error === reason);
-  assert.equal(source.cancelled(), 1); assert.equal(source.body.locked, false);
-});
-test("EOF after readiness ends a stream without emitting readiness", async () => {
-  const source = stream(ready);
-  const { remote } = setup(() => source.response);
-  assert.deepEqual(await collect(await remote.watchFeed()), []);
-  assert.equal(source.body.locked, false);
-});
-test("stream network errors are retryable without automatic reconnect", async () => {
-  const source = stream(ready, { close: false });
-  const { remote, calls } = setup(() => source.response);
-  const iterator = await remote.watchFeed();
-  const pending = iterator.next(), failure = new TypeError("socket reset"); source.fail(failure);
-  await assert.rejects(pending, error => error.code === "NETWORK_ERROR" && error.retryable && error.cause === failure);
-  assert.equal(calls.length, 1); assert.equal(source.body.locked, false);
+test("watchFeed reports unavailable without fetching or obtaining credentials", async () => {
+  const remote = createRemoteClient({
+    apiBase: "https://api.example.com", bucketId: "bucket", mfid: "alias",
+    getCredential: () => assert.fail("Credentials should not be requested"),
+    fetch: async () => assert.fail("HTTP should not run"),
+  }).getBucket();
+  const signal = AbortSignal.abort();
+  await assert.rejects(remote.watchFeed(), code("FEED_TRANSPORT_UNAVAILABLE"));
+  await assert.rejects(remote.watchFeed({ signal }), error =>
+    error.code === "FEED_TRANSPORT_UNAVAILABLE" && !error.retryable && error.status === undefined);
 });

@@ -282,7 +282,7 @@ All Remote requests support cancellation with `{ signal }` and do not automatica
 | `listFeed({cursor, limit})` | One page of entries, `cursor`, `hasMore`. |
 | `getCurrent(id, {knownVersionId})` | Current head with ancestry evidence in `history`. |
 | `listVersions(id, versionId, {cursor, limit})` | Metadata plus `history` and `nextCursor`. |
-| `watchFeed()` | Resolves after subscription; returns a stream of `{objectId, versionId}` hints. |
+| `watchFeed()` | Rejects with `FEED_TRANSPORT_UNAVAILABLE` without making a network request. |
 
 Cursors are opaque; null or omitted starts at the beginning. Read feed pages from
 `index.feedCursor` while `hasMore`. For `listVersions`, keep the same object/version
@@ -292,13 +292,6 @@ With `knownVersionId`, `getCurrent` returns newest-first ancestry evidence: a no
 `history` proves ancestry, `[]` means no stored proof, and `null` means incomplete
 evidence. `listVersions` lists committed versions, not a complete parent graph.
 
-Await `watchFeed` before catching up the feed. Each hint prompts another catch-up.
-Abort or close the stream to stop; it does not reconnect automatically.
-
-```js
-const stream = await remote.watchFeed({ signal });
-// Catch up the feed before consuming hints.
-for await (const hint of stream) {
-  console.log(hint.objectId, hint.versionId);
-}
-```
+This version removes SSE to reduce cloud sync costs. Applications can use
+`listFeed` or check a known object's head with `getCurrent`. A later version
+will support real-time notifications over WebSocket.

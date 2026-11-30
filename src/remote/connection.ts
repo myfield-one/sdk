@@ -1,3 +1,4 @@
+import { watchFeedUnavailable } from "./feed.ts";
 import { createAuthorizationFlow } from "../auth/flow.ts";
 import { createInstanceAuthClient, type InstanceAuthClient, type InstanceAuthContext } from "../auth/instance.ts";
 import { unwrapBucketKeys } from "../bucket/keys.ts";
@@ -7,7 +8,7 @@ import type { StorageAdapter } from "../bucket/store.ts";
 import { ClientError, REVOKED_AUTHORIZATION_CODES } from "../errors.ts";
 import { createHttpRequest } from "./http.ts";
 import { createRemoteClient, type RemoteClient } from "./client.ts";
-import type { RemoteBucket, RemoteBucketClient, FeedHint } from "./bucket.ts";
+import type { RemoteBucket, RemoteBucketClient } from "./bucket.ts";
 import type { BucketAccess } from "../auth/types.ts";
 
 const DEFAULT_AUTH_URL = "https://myfield.one/auth/";
@@ -378,39 +379,7 @@ export function createInstanceConnection(deps: {
     getIndex: (...args) => invoke(bucket => bucket.getIndex(...args)),
     listFeed: (...args) => invoke(bucket => bucket.listFeed(...args)),
     listVersions: (...args) => invoke(bucket => bucket.listVersions(...args)),
-    async watchFeed(options) {
-      const { client, controller } = requireConnection();
-      const stream = await handleOperation(controller, () => client.getBucket().watchFeed(options)).catch(error => {
-        controller.signal.throwIfAborted();
-        throw error;
-      });
-      if (controller.signal.aborted) {
-        await stream.return(undefined);
-        controller.signal.throwIfAborted();
-      }
-      const watched: AsyncGenerator<FeedHint> = {
-        async next() {
-          try {
-            controller.signal.throwIfAborted();
-            const next = await handleOperation(controller, () => stream.next());
-            controller.signal.throwIfAborted();
-            return next;
-          } catch (error) {
-            await stream.return(undefined);
-            controller.signal.throwIfAborted();
-            throw error;
-          }
-        },
-        return: value => stream.return(value),
-        throw: error => stream.throw(error),
-        [Symbol.asyncIterator]() { return watched; },
-      };
-      const asyncDispose = Reflect.get(Symbol, "asyncDispose");
-      if (typeof asyncDispose === "symbol") {
-        Object.defineProperty(watched, asyncDispose, { value: async () => { await stream.return(undefined); } });
-      }
-      return watched;
-    },
+    watchFeed: watchFeedUnavailable,
   };
 
   function start(prompt: boolean, args: unknown[]): Promise<ConnectionState> {

@@ -112,7 +112,7 @@ test("initialization is inert, selects same-named bucket and validates namespace
   await assert.rejects(a.remote.getBucket().getIndex(), code("NOT_AUTHORIZED"));
   await assert.rejects(a.remote.getBucket().listFeed(), code("NOT_AUTHORIZED"));
   await assert.rejects(a.remote.getBucket().listVersions("note", "v1"), code("NOT_AUTHORIZED"));
-  await assert.rejects(a.remote.getBucket().watchFeed(), code("NOT_AUTHORIZED"));
+  await assert.rejects(a.remote.getBucket().watchFeed(), code("FEED_TRANSPORT_UNAVAILABLE"));
   await assert.rejects(a.connect({ authBase: "https://wrong.example/auth/" }), code("INVALID_INPUT"));
   assert.throws(() => a.remote.getBucket("other"), code("INVALID_INPUT"));
   assert.equal(opens, 0); assert.equal(env.calls.length, 0); assert.equal(env.opened.length, 0);
@@ -698,44 +698,17 @@ test("Instance forwards discovery methods using the authorized remote bucket", a
   assert.deepEqual((await remote.listVersions("note", "v1")).history, ["v1"]);
 });
 
-for (const [status, errorCode] of [[401, "TOKEN_REVOKED"], [403, "GRANT_REVOKED"], [403, "GRANT_CAPABILITY_MISMATCH"]])
-test(`stream ${status} ${errorCode} respects Instance authorization classification`, async t => {
+test("Instance reports unavailable feed without affecting connected HTTP operations", async t => {
   const env = browser(t), instance = env.instance();
   const connecting = instance.connect(); await env.approve(); await connecting;
-  env.setHandler(() => Response.json({ code: errorCode }, { status }));
-  const unauthorized = errorCode !== "GRANT_CAPABILITY_MISMATCH";
-  await assert.rejects(instance.remote.getBucket().watchFeed(), error => error.code === (unauthorized ? "NOT_AUTHORIZED" : errorCode) && error.status === status);
-  assert.equal(instance.state, unauthorized ? "disconnected" : "connected");
-  assert.equal(env.opened.length, 1);
-});
-
-test("disconnect aborts an active stream without emitting buffered stale hints", async t => {
-  const env = browser(t), instance = env.instance();
-  const connecting = instance.connect(); await env.approve(); await connecting;
-  env.setHandler(() => new Response(new ReadableStream({ start(controller) {
-    controller.enqueue(new TextEncoder().encode('event: sync-ready\ndata: {}\n\nevent: sync-feed\ndata: {"objectId":"note","versionId":"v1"}\n\n'));
-  } }), { headers: { "content-type": "text/event-stream" } }));
-  const stream = await instance.remote.getBucket().watchFeed();
-  await instance.disconnect();
-  await assert.rejects(stream.next(), error => error.name === "AbortError");
-  assert.equal(instance.state, "disconnected");
-});
-
-test("a late stream authorization failure cannot invalidate a reconnected Instance", async t => {
-  const env = browser(t), instance = env.instance();
-  const connecting = instance.connect(); await env.approve(); await connecting;
-  const gate = deferred();
-  env.setHandler(() => gate.promise);
-  const pending = instance.remote.getBucket().watchFeed();
-  await until(() => env.calls.at(-1).url.pathname.endsWith("/feed/stream"));
-  await instance.disconnect();
-  env.resetHandler();
-  const reconnecting = instance.connect();
-  await until(() => env.opened.length === 2 && env.opened.at(-1).location.href.includes("authRequest"));
-  await env.approve(); await reconnecting;
-  gate.resolve(Response.json({ code: "GRANT_REVOKED" }, { status: 403 }));
-  await assert.rejects(pending, error => error.name === "AbortError");
+  const remote = instance.remote.getBucket();
+  const before = env.calls.length;
+  await assert.rejects(remote.watchFeed(), code("FEED_TRANSPORT_UNAVAILABLE"));
+  assert.equal(env.calls.length, before);
   assert.equal(instance.state, "connected");
+  env.setHandler(() => Response.json({ versionId: null, headVersionMeta: null }));
+  assert.equal(await remote.getCurrent("note"), null);
+  assert.equal(env.calls.length, before + 1);
 });
 
 for (const confirmed of [true, false])
@@ -763,62 +736,6 @@ test(`parsed commit ${confirmed ? "success" : "invalid acknowledgement"} survive
   assert.equal(instance.state, "disconnected");
 });
 
-
-test("closing an Instance stream before iteration releases the subscription", async t => {
-  const env = browser(t), instance = env.instance();
-  const connecting = instance.connect(); await env.approve(); await connecting;
-  let cancelled = 0;
-  const body = new ReadableStream({ start(controller) {
-    controller.enqueue(new TextEncoder().encode('event: sync-ready\ndata: {}\n\n'));
-  }, cancel() { cancelled++; } });
-  env.setHandler(() => new Response(body, { headers: { "content-type": "text/event-stream" } }));
-  const stream = await instance.remote.getBucket().watchFeed();
-  await stream.return();
-  assert.equal(cancelled, 1); assert.equal(body.locked, false);
-  assert.equal(instance.state, "connected");
-});
-
-test("disconnect while awaiting subscription rejects with AbortError", async t => {
-  const env = browser(t), instance = env.instance();
-  const connecting = instance.connect(); await env.approve(); await connecting;
-  let body;
-  env.setHandler(call => {
-    body = new ReadableStream({ start(controller) {
-      call.signal.addEventListener("abort", () => controller.error(call.signal.reason), { once: true });
-    } });
-    return new Response(body, { headers: { "content-type": "text/event-stream" } });
-  });
-  const opening = instance.remote.getBucket().watchFeed();
-  const rejected = assert.rejects(opening, error => error.name === "AbortError");
-  await until(() => Boolean(body)); await tick();
-  await instance.disconnect(); await rejected;
-  assert.equal(body.locked, false); assert.equal(instance.state, "disconnected");
-});
-
-for (const mode of ["asyncDispose", "await using"])
-test(`${mode} closes an Instance subscription before iteration`, { skip: typeof Symbol.asyncDispose !== "symbol" }, async t => {
-  let dispose;
-  if (mode === "await using") {
-    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-    try { dispose = new AsyncFunction("stream", "await using subscription = stream;"); }
-    catch { t.skip("Runtime does not support await using syntax"); return; }
-  } else dispose = async stream => {
-    assert.equal(await stream[Symbol.asyncDispose](), undefined);
-    await stream[Symbol.asyncDispose]();
-  };
-  const env = browser(t), instance = env.instance();
-  const connecting = instance.connect(); await env.approve(); await connecting;
-  let cancelled = 0;
-  const body = new ReadableStream({ start(controller) {
-    controller.enqueue(new TextEncoder().encode('event: sync-ready\ndata: {}\n\n'));
-  }, cancel() { cancelled++; } });
-  env.setHandler(() => new Response(body, { headers: { "content-type": "text/event-stream" } }));
-  const stream = await instance.remote.getBucket().watchFeed();
-  try { await dispose(stream); }
-  finally { await stream.return(); }
-  assert.equal(cancelled, 1); assert.equal(body.locked, false);
-  assert.equal(instance.state, "connected");
-});
 
 test("appId selects authorization independently from legacy storage scope", async t => {
   const env = browser(t);
