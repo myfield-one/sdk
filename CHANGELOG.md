@@ -1,16 +1,11 @@
 # Changelog
 
-## 0.9.3-alpha.1
+## 0.9.3
 
 - Use HTTP polling for `watchFeed()` with the existing hint format.
-- Let `importKey()` restore a saved bucket grant with its device key.
-
-## 0.9.3-alpha.0
-
-### Changed
-- Generate public declarations, API review reports and Markdown references from source.
-- Organize documentation into README, the existing API guide, generated API Reference and Specification.
-- Correct the documented existing binary payload framing; runtime APIs and formats are unchanged.
+- Restore a saved bucket grant when importing its device key with `importKey()`.
+- Generate public declarations, API review reports and the API Reference from source.
+- Clarify the existing binary payload format in the Specification.
 
 ## 0.9.2
 
