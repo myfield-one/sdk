@@ -27,13 +27,9 @@ try {
   await bucket.put("note:1", { markdown: "offline" });
   assert.equal((await bucket.get("note:1")).markdown, "offline");
   bucket.dispose();
-  for (const name of ["types/index.d.ts", "docs/api/index.md", "docs/README.md", "docs/api.md", "docs/spec/bucket.md"]) {
-    assert.ok(packed.files.some(file => file.path === name), `Missing or incorrectly cased package path: ${name}`);
-    await fs.access(path.join(target, name));
-  }
-  run(process.execPath, [path.join(root, "scripts/verify-docs.mjs"), target]);
-  assert.ok(!packed.files.some(file => /^(node_modules|\.api-build|test|config)\//.test(file.path)));
-  console.log(`Verified ${packed.filename}: exports, consumer types, offline CRUD, docs and package links.`);
+  assert.deepEqual(packed.files.map(file => file.path).sort(),
+    ["CHANGELOG.md", "LICENSE", "README.md", "dist/index.js", "package.json", "types/index.d.ts"]);
+  console.log(`Verified ${packed.filename}: exports, consumer types, offline CRUD and package contents.`);
 } finally {
   await fs.rm(scratch, { recursive: true, force: true });
 }
