@@ -84,6 +84,10 @@ const createdKey: import("@myfield/sdk").InstanceKey = await imported.createKey(
 void savedKey; void createdKey;
 await imported.removeKey();
 await imported.importKey(existingKey);
+const savedGrant = null! as import("@myfield/sdk").BucketGrant;
+await imported.importKey(existingKey, { bucketGrant: savedGrant, apiUrl: "https://example.com" });
+// @ts-expect-error The imported grant must include the authorization record and envelope.
+await imported.importKey(existingKey, { bucketGrant: {}, apiUrl: "https://example.com" });
 // @ts-expect-error Import has no force parameter.
 await imported.importKey(existingKey, { force: true });
 // @ts-expect-error Custom database configuration is not public.

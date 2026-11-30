@@ -1,6 +1,6 @@
-import type { BucketKeyGrantEnvelope, BucketKeys } from "../bucket/keys.ts";
+import type { BucketKeys } from "../bucket/keys.ts";
 
-export type AuthCapability = "read" | "write";
+export type AuthCapability = BucketGrant["capabilities"][number];
 
 export type InstanceAuthContext = {
   v: 1;
@@ -11,7 +11,7 @@ export type InstanceAuthContext = {
   instanceId: string;
   requestId: string;
   authorizedAt: string;
-  bucketAccessGrant?: BucketAccessGrant;
+  bucketAccessGrant?: BucketGrant;
 };
 
 export type BucketAccess = {
@@ -34,7 +34,10 @@ export type AuthCallbackResult = {
   errorDescription?: string;
 };
 
-export type BucketAccessGrant = {
+/** An issued bucket authorization and the bucket key wrapped for its target device.
+ * @public
+ */
+export type BucketGrant = {
   v: 1;
   grantRecordId: string;
   mfid: string;
@@ -42,6 +45,18 @@ export type BucketAccessGrant = {
   instanceId: string;
   issuedAt: string;
   keyId: string;
-  capabilities: AuthCapability[];
-  envelope: BucketKeyGrantEnvelope;
+  capabilities: ("read" | "write")[];
+  envelope: {
+    kind: "bucket-key";
+    bucketId: string;
+    keyId: string;
+    targetInstanceId: string;
+    targetWrappingPublicJwk: JsonWebKey;
+    ephemeralPublicJwk: JsonWebKey;
+    wrapAlg: "ECDH-HKDF-SHA-256/AES-GCM-256";
+    salt: string;
+    iv: string;
+    aad: string;
+    ciphertext: string;
+  };
 };

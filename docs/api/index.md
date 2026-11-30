@@ -1,10 +1,8 @@
 # @myfield/sdk
 
-## Classes
+## Functions
 
-- [OfflineError](OfflineError.md)
-- [NotConnectedError](NotConnectedError.md)
-- [ClientError](ClientError.md)
+- [createInstance](createInstance.md)
 
 ## Interfaces
 
@@ -12,30 +10,33 @@
 
 ## Type Aliases
 
-- [InstanceKey](InstanceKey.md)
 - [BinaryInput](BinaryInput.md)
 - [BinaryOptions](BinaryOptions.md)
-- [BucketBinaryValue](BucketBinaryValue.md)
-- [ClientErrorOptions](ClientErrorOptions.md)
-- [CreateInstanceOptions](CreateInstanceOptions.md)
-- [BucketState](BucketState.md)
-- [ListEntry](ListEntry.md)
-- [ConnectOptions](ConnectOptions.md)
 - [Bucket](Bucket.md)
-- [Instance](Instance.md)
-- [VersionMeta](VersionMeta.md)
-- [CurrentVersion](CurrentVersion.md)
-- [ObjectVersion](ObjectVersion.md)
-- [CommitInput](CommitInput.md)
-- [CommitResult](CommitResult.md)
-- [PageOptions](PageOptions.md)
-- [VersionHistory](VersionHistory.md)
-- [FeedPage](FeedPage.md)
+- [BucketBinaryValue](BucketBinaryValue.md)
+- [BucketGrant](BucketGrant.md)
 - [BucketIndex](BucketIndex.md)
 - [BucketKey](BucketKey.md)
+- [BucketState](BucketState.md)
+- [ClientErrorOptions](ClientErrorOptions.md)
+- [CommitInput](CommitInput.md)
+- [CommitResult](CommitResult.md)
+- [ConnectOptions](ConnectOptions.md)
+- [CreateInstanceOptions](CreateInstanceOptions.md)
+- [CurrentVersion](CurrentVersion.md)
 - [FeedHint](FeedHint.md)
+- [FeedPage](FeedPage.md)
+- [Instance](Instance.md)
+- [InstanceKey](InstanceKey.md)
+- [ListEntry](ListEntry.md)
+- [ObjectVersion](ObjectVersion.md)
+- [PageOptions](PageOptions.md)
 - [RequestOptions](RequestOptions.md)
+- [VersionHistory](VersionHistory.md)
+- [VersionMeta](VersionMeta.md)
 
-## Functions
+## Classes
 
-- [createInstance](createInstance.md)
+- [ClientError](ClientError.md)
+- [NotConnectedError](NotConnectedError.md)
+- [OfflineError](OfflineError.md)

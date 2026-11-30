@@ -819,6 +819,104 @@ test("importKey saves only the supplied identity, rejects repeats and reuses it 
   await assert.rejects(instance.importKey(key), code("INVALID_STATE"));
 });
 
+for (const existingKey of [false, true]) test(`importKey restores the legacy grant for a ${existingKey ? "saved" : "new"} device identity`, async t => {
+  const env = browser(t);
+  const instance = env.instance();
+  const legacy = createInstance({ appId: env.namespace, namespace: "legacy-fixture" });
+  t.after(() => stop(legacy));
+  const identity = await legacy.createKey();
+  if (existingKey) await instance.importKey(identity);
+  const resourceId = `urn:myfield:bucket:${env.namespace}`;
+  const wire = {
+    resource_id: resourceId,
+    mf_instance_id: identity.instanceId,
+    mf_instance_wrapping_jwk: identity.wrappingPublicJwk,
+    mf_request_id: "legacy-request",
+    state: "legacy-state",
+  };
+  const { bucketAccessGrant: grant } = await buildApprovedCallback(wire, env.win.location.href);
+  await assert.rejects(instance.importKey(identity, { bucketGrant: grant, apiUrl: "https://migration.example/path" }), code("NOT_AUTHORIZED"));
+  const { bucketAccessGrant: otherBucketGrant } = await buildApprovedCallback(wire, env.win.location.href, { remoteBucketId: "other.example" });
+  await assert.rejects(instance.importKey(identity, { bucketGrant: otherBucketGrant, apiUrl: "https://migration.example" }), code("NOT_AUTHORIZED"));
+  assert.equal((await instance.getKey())?.instanceId ?? null, existingKey ? identity.instanceId : null);
+  assert.equal(await instance.resume(), "disconnected");
+
+  if (existingKey) {
+    const alternate = createInstance({ appId: env.namespace, namespace: "alternate-fixture" });
+    t.after(() => stop(alternate));
+    const alternateKey = await alternate.createKey();
+    const sameSigningDifferentWrapping = {
+      ...identity,
+      wrappingPublicJwk: alternateKey.wrappingPublicJwk,
+      wrappingPrivateKey: alternateKey.wrappingPrivateKey,
+    };
+    await assert.rejects(instance.importKey(sameSigningDifferentWrapping, {
+      bucketGrant: grant, apiUrl: "https://migration.example",
+    }), code("KEY_EXISTS"));
+  }
+
+  await instance.importKey(identity, { bucketGrant: grant, apiUrl: "https://migration.example" });
+  await instance.importKey(identity, { bucketGrant: grant, apiUrl: "https://replacement.example" });
+  assert.equal(env.calls.length, 0);
+  assert.equal(await grantedApiOrigin(env.auth, env.namespace), "https://migration.example");
+
+  env.setHandler(call => call.url.pathname.endsWith("instance-challenge")
+    ? Response.json({ challengeId: "challenge", challenge: "value" })
+    : Response.json({ code: "GRANT_NOT_FOUND" }, { status: 403 }));
+  await assert.rejects(instance.resume({ autoSync: false }), code("NOT_AUTHORIZED"));
+
+  env.resetHandler();
+  assert.equal(await instance.resume({ autoSync: false }), "connected");
+  const session = env.calls.at(-1);
+  assert.equal(session.url.origin, "https://migration.example");
+  const request = JSON.parse(session.body);
+  assert.equal(request.instanceId, identity.instanceId);
+  assert.equal(request.mfid, grant.mfid);
+  assert.equal(request.resourceId, resourceId);
+  const bucketKey = await instance.remote.getBucket().getBucketKey();
+  assert.equal(bucketKey.bucketId, env.namespace);
+  assert.equal(bucketKey.keyId, grant.keyId);
+  assert.equal(env.opened.length, 0);
+});
+
+test("importKey rejects malformed options and retains key-only import across disconnect", async t => {
+  const env = browser(t);
+  const instance = env.instance();
+  const { createInstanceKey } = await import("../src/auth/keys.ts");
+  const key = await createInstanceKey();
+  for (const options of [null, [], { force: true }, { bucketGrant: {} }]) {
+    await assert.rejects(instance.importKey(key, options), code("INVALID_INPUT"));
+  }
+  assert.equal(await instance.getKey(), null);
+  await Promise.all([instance.importKey(key), instance.disconnect()]);
+  assert.equal((await instance.getKey()).instanceId, key.instanceId);
+});
+
+test("concurrent grant imports fill the same saved key once and disconnect cancels import", async t => {
+  const env = browser(t);
+  const first = env.instance(), second = env.instance();
+  const key = await first.createKey();
+  const { bucketAccessGrant } = await buildApprovedCallback({
+    resource_id: `urn:myfield:bucket:${env.namespace}`,
+    mf_instance_id: key.instanceId,
+    mf_instance_wrapping_jwk: key.wrappingPublicJwk,
+    mf_request_id: "legacy", state: "legacy",
+  }, env.win.location.href);
+  const importGrant = (instance, origin) => instance.importKey(key, { bucketGrant: bucketAccessGrant, apiUrl: origin });
+  const pending = importGrant(first, "https://cancelled.example");
+  await Promise.all([assert.rejects(pending, { name: "AbortError" }), first.disconnect()]);
+  assert.equal(await grantedApiOrigin(env.auth, env.namespace), null);
+
+  await Promise.all([
+    importGrant(first, "https://first.example"),
+    importGrant(second, "https://second.example"),
+  ]);
+  const origin = await grantedApiOrigin(env.auth, env.namespace);
+  assert.ok(["https://first.example", "https://second.example"].includes(origin));
+  await importGrant(first, "https://third.example");
+  assert.equal(await grantedApiOrigin(env.auth, env.namespace), origin);
+});
+
 test("importKey is scoped to appId and rejects an orphan instance-key record", async t => {
   const env = browser(t);
   const { createInstanceKey } = await import("../src/auth/keys.ts");

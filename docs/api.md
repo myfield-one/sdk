@@ -144,17 +144,34 @@ splitting files across objects.
 | --- | --- |
 | `instance.getKey()` | Return the saved `InstanceKey`, or null. |
 | `instance.createKey()` | Generate, save and return an `InstanceKey`. |
-| `instance.importKey(key)` | Validate and save an existing key. |
+| `instance.importKey(key, { bucketGrant, apiUrl }?)` | Save an existing key and optionally its saved grant for the default bucket. |
 | `instance.removeKey()` | Remove the identity and dependent authorization. |
+
+For migration, pass an issued [`BucketGrant`](./api/BucketGrant.md) and the API
+origin from trusted app configuration. The grant must target the original device
+and default bucket and have at least one `read` or `write` capability. Its
+`grantRecordId` and `keyId` use `ar_` and `bk_` respectively, each followed by
+32 lowercase hex characters. The envelope must match the grant's bucket, key,
+and target identity.
+
+Use an absolute HTTP(S) API origin without credentials, a query, or a fragment.
+The SDK also accepts the `/v1/api/sync` path and normalizes it to the origin.
+The SDK fills in a missing grant for the same saved device key and preserves any
+existing SDK authorization. Call `resume()` to verify the grant with the server
+and obtain a session.
 
 [`InstanceKey`](../types/index.d.ts) contains instanceId, signing/wrapping public JWKs,
 nonextractable private CryptoKeys and createdAt.
 
 | Error | Meaning |
 | --- | --- |
-| `KEY_EXISTS` | Creation/import found an existing key, including the same ID. |
-| `INVALID_STATE` | Key changes require disconnected Instance and Local connections. |
-| `INVALID_INSTANCE_KEY` | Damaged records: getKey/connect reject; resume returns disconnected and reports the error through state. |
+| `INVALID_INPUT` | The key or import options have an invalid shape. |
+| `KEY_EXISTS` | The key-only import found an existing identity, or the grant import found a different identity. |
+| `INVALID_STATE` | A connection is active or the saved device changed during grant import. |
+| `INVALID_INSTANCE_KEY` | Damaged stored identity. The connection cannot resume with those records. |
+| `NOT_AUTHORIZED` | The import has an incompatible grant or unsupported API URL, or the server rejected the authorization during `resume()`. |
+| `AbortError` | A disconnect interrupted grant import. |
+
 
 ## Connection API
 

@@ -51,6 +51,31 @@ export type BucketBinaryValue = {
 };
 
 // @public
+export type BucketGrant = {
+    v: 1;
+    grantRecordId: string;
+    mfid: string;
+    resourceId: string;
+    instanceId: string;
+    issuedAt: string;
+    keyId: string;
+    capabilities: ("read" | "write")[];
+    envelope: {
+        kind: "bucket-key";
+        bucketId: string;
+        keyId: string;
+        targetInstanceId: string;
+        targetWrappingPublicJwk: JsonWebKey;
+        ephemeralPublicJwk: JsonWebKey;
+        wrapAlg: "ECDH-HKDF-SHA-256/AES-GCM-256";
+        salt: string;
+        iv: string;
+        aad: string;
+        ciphertext: string;
+    };
+};
+
+// @public
 export type BucketIndex = {
     bucketId: string;
     objects: FeedHint[];
@@ -162,7 +187,10 @@ export type Instance = {
     getBucket(): Bucket;
     getKey(): Promise<InstanceKey | null>;
     createKey(): Promise<InstanceKey>;
-    importKey(key: InstanceKey): Promise<void>;
+    importKey(key: InstanceKey, options?: {
+        bucketGrant: BucketGrant;
+        apiUrl: string;
+    }): Promise<void>;
     removeKey(): Promise<void>;
     resume(options?: {
         autoSync?: boolean;
@@ -254,7 +282,7 @@ export type VersionMeta = {
 
 // Warnings were encountered during analysis:
 //
-// .api-build/declarations/facade.d.ts:81:5 - (ae-forgotten-export) The symbol "BucketTransportLike" needs to be exported by the entry point index.d.ts
+// .api-build/declarations/facade.d.ts:82:5 - (ae-forgotten-export) The symbol "BucketTransportLike" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

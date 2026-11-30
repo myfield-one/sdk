@@ -45,11 +45,12 @@ export function createInstanceKeyStore(storage: StorageAdapter, appId: string) {
     if (!value) throw new ClientError("INVALID_INSTANCE_KEY", "Stored instance key is missing");
     return value;
   }
-  async function insert(instance: AuthInstance): Promise<boolean> {
+  async function insert(instance: AuthInstance, extra?: { key: string; value: unknown }): Promise<boolean> {
     if (await storage.get(keys.active) !== null) return false;
     const now = new Date().toISOString();
-    const entries = [{ key: keys.key(instance.instanceId), value: { ...instance, updatedAt: now } },
+    const entries: { key: string; value: unknown }[] = [{ key: keys.key(instance.instanceId), value: { ...instance, updatedAt: now } },
       { key: keys.active, value: { v: 1, instanceId: instance.instanceId, updatedAt: now } }];
+    if (extra) entries.push(extra);
     if (storage.insertIfEmpty) return storage.insertIfEmpty(keys.keyPrefix, entries);
     if ((await storage.keys(keys.keyPrefix)).length) return false;
     const written: string[] = [];
@@ -59,8 +60,8 @@ export function createInstanceKeyStore(storage: StorageAdapter, appId: string) {
     return true;
   }
   let ensuring: Promise<StoredInstance> | undefined;
-  async function save(instance: AuthInstance) {
-    if (!await insert(instance)) throw new ClientError("KEY_EXISTS", "An instance key already exists for this appId");
+  async function save(instance: AuthInstance, extra?: { key: string; value: unknown }) {
+    if (!await insert(instance, extra)) throw new ClientError("KEY_EXISTS", "An instance key already exists for this appId");
   }
   async function create(beforeWrite: () => void = () => {}) {
     const instance = await createInstanceKey();

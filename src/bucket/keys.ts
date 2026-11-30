@@ -1,3 +1,4 @@
+import type { BucketGrant } from "../auth/types.ts";
 // Bucket key material. The callback-provided bucket access grant wraps a raw
 // 256-bit bucket key to the instance wrapping key (ECDH + HKDF + AES-GCM).
 // The SDK unwraps the raw bytes once, derives two independent subkeys, and
@@ -26,19 +27,7 @@ export type BucketKeys = {
   wireObjectId: (appObjectId: string) => Promise<string>;
 };
 
-export type BucketKeyGrantEnvelope = {
-  kind: "bucket-key";
-  bucketId: string;
-  keyId: string;
-  targetInstanceId: string;
-  targetWrappingPublicJwk: JsonWebKey;
-  ephemeralPublicJwk: JsonWebKey;
-  wrapAlg: "ECDH-HKDF-SHA-256/AES-GCM-256";
-  salt: string;
-  iv: string;
-  aad: string;
-  ciphertext: string;
-};
+export type BucketKeyGrantEnvelope = BucketGrant["envelope"];
 
 export async function deriveBucketKeysFromRaw(bucketId: string, keyId: string, rawKey: Uint8Array): Promise<BucketKeys> {
   if (rawKey.length !== 32) throw new Error("bucket key must be 256-bit");

@@ -1,6 +1,6 @@
 import { b64urlToBytes, bytesToB64url, stableStringify, utf8Encode } from "../internal/encoding.ts";
 import type { BucketKeyGrantEnvelope } from "../bucket/keys.ts";
-import type { AuthCapability, BucketAccessGrant } from "./types.ts";
+import type { AuthCapability, BucketGrant } from "./types.ts";
 import { isValidBucketId, isValidInstanceId, isValidMfid, isPublicP256EcJwk, parseBucketResourceId } from "./identifiers.ts";
 
 const AUTH_CALLBACK_FRAGMENT_PARAM = "mf_auth_result";
@@ -15,7 +15,7 @@ export type StoredAuthAuthorizationResult = {
   instanceId: string;
   createdAt: string;
   resourceApiUrl?: string;
-  bucketAccessGrant?: BucketAccessGrant;
+  bucketAccessGrant?: BucketGrant;
   expiresAt?: string;
 };
 
@@ -170,7 +170,7 @@ function normalizeAuthAuthorizationResult(value: unknown, expectedRequestId?: st
   }
   const resource = parseBucketResourceId(row.resourceId);
   if (!resource) return null;
-  const bucketAccessGrant = normalizeBucketAccessGrant(row.bucketAccessGrant);
+  const bucketAccessGrant = normalizeBucketGrant(row.bucketAccessGrant);
   if (!bucketAccessGrant) return null;
   if (bucketAccessGrant.mfid !== row.mfid || !parseBucketResourceId(bucketAccessGrant.resourceId) || bucketAccessGrant.instanceId !== row.instanceId) {
     return null;
@@ -190,9 +190,9 @@ function normalizeAuthAuthorizationResult(value: unknown, expectedRequestId?: st
   };
 }
 
-export function normalizeBucketAccessGrant(value: unknown): BucketAccessGrant | null {
+export function normalizeBucketGrant(value: unknown): BucketGrant | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const row = value as Partial<BucketAccessGrant>;
+  const row = value as Partial<BucketGrant>;
   const resource = parseBucketResourceId(row.resourceId);
   const capabilities = normalizeCapabilities(row.capabilities);
   if (

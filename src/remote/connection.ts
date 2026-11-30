@@ -1,4 +1,5 @@
 import { watchFeedUnavailable } from "./feed.ts";
+import { normalizeBucketGrant } from "../auth/authorization.ts";
 import { createAuthorizationFlow } from "../auth/flow.ts";
 import { createInstanceAuthClient, type InstanceAuthClient, type InstanceAuthContext } from "../auth/instance.ts";
 import { unwrapBucketKeys } from "../bucket/keys.ts";
@@ -9,12 +10,16 @@ import { ClientError, REVOKED_AUTHORIZATION_CODES } from "../errors.ts";
 import { createHttpRequest } from "./http.ts";
 import { createRemoteClient, type RemoteClient } from "./client.ts";
 import type { RemoteBucket, RemoteBucketClient } from "./bucket.ts";
-import type { BucketAccess } from "../auth/types.ts";
+import type { BucketAccess, BucketGrant } from "../auth/types.ts";
 
 const DEFAULT_AUTH_URL = "https://myfield.one/auth/";
 type ConnectionState = "disconnected" | "connecting" | "connected";
 type StateListener = (state: ConnectionState, error?: ClientError) => void;
 type ConnectionFlow = { controller: AbortController; readonly prompt: boolean; promise: Promise<ConnectionState> };
+
+function samePublicKey(a: JsonWebKey, b: JsonWebKey): boolean {
+  return a.kty === b.kty && a.crv === b.crv && a.x === b.x && a.y === b.y;
+}
 
 function notAuthorized(message: string, cause?: unknown): ClientError {
   return new ClientError("NOT_AUTHORIZED", message, {
@@ -139,8 +144,8 @@ export function createInstanceConnection(deps: {
     const keys = authRecordKeys(appId);
     const prefix = keys.prefix;
     return {
-      ...(deps.auth.insertIfEmpty ? { insertIfEmpty: (prefix: string, entries: { key: string; value: unknown }[]) =>
-        queue(signal, () => deps.auth.insertIfEmpty!(prefix, entries)) } : {}),
+      ...(deps.auth.insertIfEmpty ? { insertIfEmpty: (prefix, entries, condition) =>
+        queue(signal, () => deps.auth.insertIfEmpty!(prefix, entries, condition)) } : {}),
       get: key => queue(signal, () => deps.auth.get(key)),
       keys: prefix => queue(signal, () => deps.auth.keys(prefix)),
       remove: key => queue(signal, () => deps.auth.remove(key)),
@@ -468,11 +473,76 @@ export function createInstanceConnection(deps: {
       return key ? toInstanceKey(key) : null;
     },
     createKey: () => changeKey(async store => toInstanceKey(await store.create(assertKeyMutable))),
-    importKey: (key: InstanceKey) => changeKey(async store => {
-      const validated = await validateInstanceKey(key);
-      assertKeyMutable();
-      await store.import(validated);
-    }),
+    importKey(key: InstanceKey, options?: { bucketGrant: BucketGrant; apiUrl: string }): Promise<void> {
+      const revision = generation;
+      return changeKey(async store => {
+        if (options !== undefined && (!options || typeof options !== "object" || Array.isArray(options)
+          || !options.bucketGrant || typeof options.apiUrl !== "string" || Object.keys(options).some(
+            name => name !== "bucketGrant" && name !== "apiUrl",
+          ))) {
+          throw new ClientError("INVALID_INPUT", "Key import options require bucketGrant and apiUrl");
+        }
+        const identity = await validateInstanceKey(key);
+        assertKeyMutable();
+        if (options === undefined) return store.import(identity);
+        const checkRuntime = () => {
+          if (revision !== generation) throw new DOMException("Key import cancelled", "AbortError");
+          assertKeyMutable();
+        };
+        checkRuntime();
+
+        assertUsable();
+        const contextKey = store.keys.context(resourceId, identity.instanceId);
+        const matchesIdentity = (active: Pick<InstanceKey, "instanceId" | "signingPublicJwk" | "wrappingPublicJwk">) =>
+          active.instanceId === identity.instanceId
+          && samePublicKey(active.signingPublicJwk, identity.signingPublicJwk)
+          && samePublicKey(active.wrappingPublicJwk, identity.wrappingPublicJwk);
+        const requireMatchingIdentity = (active: NonNullable<Awaited<ReturnType<typeof store.active>>>) => {
+          if (!matchesIdentity(active)) throw new ClientError("KEY_EXISTS", "A different instance key already exists for this appId");
+        };
+        let active = await store.active();
+        if (active) {
+          requireMatchingIdentity(active);
+          if (await deps.auth.get(contextKey)) return;
+        }
+        const grant = normalizeBucketGrant(options.bucketGrant);
+        if (!grant || grant.instanceId !== identity.instanceId || grant.resourceId !== resourceId
+          || grant.envelope.bucketId !== bucketId
+          || !samePublicKey(grant.envelope.targetWrappingPublicJwk, identity.wrappingPublicJwk)) {
+          throw notAuthorized("Grant does not match the instance and default bucket");
+        }
+        const resourceApiUrl = apiOrigin(options.apiUrl);
+        try { await unwrapBucketKeys(grant.envelope, identity.wrappingPrivateKey); }
+        catch (error) { throw notAuthorized("Cannot unwrap the imported bucket key", error); }
+        const context: InstanceAuthContext = {
+          v: 1, mfid: grant.mfid, instanceId: identity.instanceId, resourceId, resourceApiUrl,
+          requestId: grant.grantRecordId, authorizedAt: grant.issuedAt, bucketAccessGrant: grant,
+        };
+        checkRuntime();
+        const entry = { key: contextKey, value: context };
+        const write = (async () => {
+          if (!active) {
+            try { await store.import(identity, entry); return; }
+            catch (error) { if (!(error instanceof ClientError) || error.code !== "KEY_EXISTS") throw error; }
+            active = await store.active();
+            if (!active) throw new ClientError("INVALID_STATE", "The instance key changed during import");
+            requireMatchingIdentity(active);
+          }
+          const inserted = await deps.auth.insertIfEmpty!(contextKey, [entry], {
+            key: store.keys.key(identity.instanceId),
+            matches: value => {
+              const saved = value as typeof active | undefined;
+              return Boolean(saved && matchesIdentity(saved));
+            },
+          });
+          if (!inserted && !await deps.auth.get(contextKey)) {
+            throw new ClientError("INVALID_STATE", "The instance key changed during import");
+          }
+        })();
+        storageQueue = write.catch(() => {});
+        await write;
+      });
+    },
     removeKey: () => changeKey(store => store.remove()),
     resume: (...args: unknown[]) => start(false, args),
     connect: (...args: unknown[]) => start(true, args),

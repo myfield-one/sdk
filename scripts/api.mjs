@@ -26,6 +26,19 @@ async function tree(dir) {
     ? (await tree(path.join(dir, entry.name))).map(file => path.join(entry.name, file)) : [entry.name]));
   return nested.flat().sort();
 }
+async function orderApiIndex(file) {
+  const [title, ...sections] = normalize(await fs.readFile(file, "utf8")).trimEnd().split(/\n\n(?=## )/);
+  const entries = new Map(sections.map(section => [section.split("\n")[0], section]));
+  const ordered = [];
+  for (const heading of ["## Functions", "## Interfaces", "## Type Aliases", "## Classes"]) {
+    const section = entries.get(heading);
+    if (!section) continue;
+    const links = section.slice(heading.length).trim().split("\n");
+    ordered.push(`${heading}\n\n${links.sort((a, b) => a.localeCompare(b, "en")).join("\n")}`);
+    entries.delete(heading);
+  }
+  await fs.writeFile(file, [title, ...ordered, ...entries.values()].join("\n\n") + "\n");
+}
 async function publish(from, to) {
   const files = await tree(from);
   if (!files.length) throw new Error(`No generated files in ${from}`);
@@ -54,6 +67,7 @@ if (!Extractor.invoke(config, { localBuild: update, showVerboseMessages: false }
 await publish(path.join(scratch, "types"), path.join(root, "types"));
 if (!build) {
   run("typedoc/bin/typedoc", ["--options", "config/typedoc.json"]);
+  await orderApiIndex(path.join(scratch, "docs/index.md"));
   await publish(path.join(scratch, "docs"), path.join(root, "docs/api"));
 }
 if (build) {
