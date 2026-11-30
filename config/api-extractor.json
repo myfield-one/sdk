@@ -19,6 +19,7 @@
   },
   "dtsRollup": {
     "enabled": true,
+    "untrimmedFilePath": "",
     "publicTrimmedFilePath": "<projectFolder>/.api-build/types/index.d.ts"
   },
   "tsdocMetadata": {

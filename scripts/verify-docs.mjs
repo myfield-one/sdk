@@ -4,8 +4,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { checkExactPath } from "./lib/docs-path.mjs";
 
-const project = fileURLToPath(new URL("../", import.meta.url));
-const root = process.argv[2] ? path.resolve(process.argv[2]) : project;
+const root = fileURLToPath(new URL("../", import.meta.url));
 async function markdown(dir) {
   const entries = await fs.readdir(dir, { withFileTypes: true });
   const nested = await Promise.all(entries.map(entry => entry.isDirectory()
@@ -45,7 +44,7 @@ for (const [index, code] of examples.entries()) {
   samples.push(file);
 }
 if (!samples.length) throw new Error("No checked TypeScript documentation examples found");
-const result = spawnSync(process.execPath, [path.join(project, "node_modules/typescript/bin/tsc"),
+const result = spawnSync(process.execPath, [path.join(root, "node_modules/typescript/bin/tsc"),
   "--noEmit", "--strict", "--module", "NodeNext", "--moduleResolution", "NodeNext", "--target", "ES2022", ...samples],
 { cwd: root, stdio: "inherit" });
 if (result.status !== 0) throw result.error ?? new Error("Documentation examples failed public typechecking");
