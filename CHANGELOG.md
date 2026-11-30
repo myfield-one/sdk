@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.3-alpha.1
+
+- Use HTTP polling for `watchFeed()` with the existing hint format.
+- Let `importKey()` restore a saved bucket grant with its device key.
+
 ## 0.9.3-alpha.0
 
 ### Changed

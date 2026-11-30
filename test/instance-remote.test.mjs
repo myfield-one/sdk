@@ -698,44 +698,21 @@ test("Instance forwards discovery methods using the authorized remote bucket", a
   assert.deepEqual((await remote.listVersions("note", "v1")).history, ["v1"]);
 });
 
-for (const [status, errorCode] of [[401, "TOKEN_REVOKED"], [403, "GRANT_REVOKED"], [403, "GRANT_CAPABILITY_MISMATCH"]])
-test(`stream ${status} ${errorCode} respects Instance authorization classification`, async t => {
+test("Instance feed authorization failure disconnects the SDK and cancels other watchers", async t => {
   const env = browser(t), instance = env.instance();
   const connecting = instance.connect(); await env.approve(); await connecting;
-  env.setHandler(() => Response.json({ code: errorCode }, { status }));
-  const unauthorized = errorCode !== "GRANT_CAPABILITY_MISMATCH";
-  await assert.rejects(instance.remote.getBucket().watchFeed(), error => error.code === (unauthorized ? "NOT_AUTHORIZED" : errorCode) && error.status === status);
-  assert.equal(instance.state, unauthorized ? "disconnected" : "connected");
-  assert.equal(env.opened.length, 1);
-});
-
-test("disconnect aborts an active stream without emitting buffered stale hints", async t => {
-  const env = browser(t), instance = env.instance();
-  const connecting = instance.connect(); await env.approve(); await connecting;
-  env.setHandler(() => new Response(new ReadableStream({ start(controller) {
-    controller.enqueue(new TextEncoder().encode('event: sync-ready\ndata: {}\n\nevent: sync-feed\ndata: {"objectId":"note","versionId":"v1"}\n\n'));
-  } }), { headers: { "content-type": "text/event-stream" } }));
-  const stream = await instance.remote.getBucket().watchFeed();
-  await instance.disconnect();
-  await assert.rejects(stream.next(), error => error.name === "AbortError");
+  const remote = instance.remote.getBucket();
+  env.setHandler(call => {
+    if (call.url.pathname.endsWith("objects:index")) {
+      return Response.json({ bucketId: "app.example.com", objects: [], feedCursor: "ready", hasMoreFeed: false });
+    }
+    return Response.json({ code: "GRANT_REVOKED" }, { status: 403 });
+  });
+  const stream = await remote.watchFeed(), other = await remote.watchFeed();
+  await assert.rejects(stream.next(), code("NOT_AUTHORIZED"));
   assert.equal(instance.state, "disconnected");
-});
-
-test("a late stream authorization failure cannot invalidate a reconnected Instance", async t => {
-  const env = browser(t), instance = env.instance();
-  const connecting = instance.connect(); await env.approve(); await connecting;
-  const gate = deferred();
-  env.setHandler(() => gate.promise);
-  const pending = instance.remote.getBucket().watchFeed();
-  await until(() => env.calls.at(-1).url.pathname.endsWith("/feed/stream"));
-  await instance.disconnect();
-  env.resetHandler();
-  const reconnecting = instance.connect();
-  await until(() => env.opened.length === 2 && env.opened.at(-1).location.href.includes("authRequest"));
-  await env.approve(); await reconnecting;
-  gate.resolve(Response.json({ code: "GRANT_REVOKED" }, { status: 403 }));
-  await assert.rejects(pending, error => error.name === "AbortError");
-  assert.equal(instance.state, "connected");
+  await assert.rejects(other.next(), code("NOT_AUTHORIZED"));
+  await assert.rejects(remote.getCurrent("note"), code("NOT_AUTHORIZED"));
 });
 
 for (const confirmed of [true, false])
@@ -763,62 +740,6 @@ test(`parsed commit ${confirmed ? "success" : "invalid acknowledgement"} survive
   assert.equal(instance.state, "disconnected");
 });
 
-
-test("closing an Instance stream before iteration releases the subscription", async t => {
-  const env = browser(t), instance = env.instance();
-  const connecting = instance.connect(); await env.approve(); await connecting;
-  let cancelled = 0;
-  const body = new ReadableStream({ start(controller) {
-    controller.enqueue(new TextEncoder().encode('event: sync-ready\ndata: {}\n\n'));
-  }, cancel() { cancelled++; } });
-  env.setHandler(() => new Response(body, { headers: { "content-type": "text/event-stream" } }));
-  const stream = await instance.remote.getBucket().watchFeed();
-  await stream.return();
-  assert.equal(cancelled, 1); assert.equal(body.locked, false);
-  assert.equal(instance.state, "connected");
-});
-
-test("disconnect while awaiting subscription rejects with AbortError", async t => {
-  const env = browser(t), instance = env.instance();
-  const connecting = instance.connect(); await env.approve(); await connecting;
-  let body;
-  env.setHandler(call => {
-    body = new ReadableStream({ start(controller) {
-      call.signal.addEventListener("abort", () => controller.error(call.signal.reason), { once: true });
-    } });
-    return new Response(body, { headers: { "content-type": "text/event-stream" } });
-  });
-  const opening = instance.remote.getBucket().watchFeed();
-  const rejected = assert.rejects(opening, error => error.name === "AbortError");
-  await until(() => Boolean(body)); await tick();
-  await instance.disconnect(); await rejected;
-  assert.equal(body.locked, false); assert.equal(instance.state, "disconnected");
-});
-
-for (const mode of ["asyncDispose", "await using"])
-test(`${mode} closes an Instance subscription before iteration`, { skip: typeof Symbol.asyncDispose !== "symbol" }, async t => {
-  let dispose;
-  if (mode === "await using") {
-    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-    try { dispose = new AsyncFunction("stream", "await using subscription = stream;"); }
-    catch { t.skip("Runtime does not support await using syntax"); return; }
-  } else dispose = async stream => {
-    assert.equal(await stream[Symbol.asyncDispose](), undefined);
-    await stream[Symbol.asyncDispose]();
-  };
-  const env = browser(t), instance = env.instance();
-  const connecting = instance.connect(); await env.approve(); await connecting;
-  let cancelled = 0;
-  const body = new ReadableStream({ start(controller) {
-    controller.enqueue(new TextEncoder().encode('event: sync-ready\ndata: {}\n\n'));
-  }, cancel() { cancelled++; } });
-  env.setHandler(() => new Response(body, { headers: { "content-type": "text/event-stream" } }));
-  const stream = await instance.remote.getBucket().watchFeed();
-  try { await dispose(stream); }
-  finally { await stream.return(); }
-  assert.equal(cancelled, 1); assert.equal(body.locked, false);
-  assert.equal(instance.state, "connected");
-});
 
 test("appId selects authorization independently from legacy storage scope", async t => {
   const env = browser(t);
@@ -900,6 +821,104 @@ test("importKey saves only the supplied identity, rejects repeats and reuses it 
   assert.equal(wire.mf_instance_id, key.instanceId);
   assert.deepEqual(wire.mf_instance_wrapping_jwk, key.wrappingPublicJwk);
   await assert.rejects(instance.importKey(key), code("INVALID_STATE"));
+});
+
+for (const existingKey of [false, true]) test(`importKey restores the legacy grant for a ${existingKey ? "saved" : "new"} device identity`, async t => {
+  const env = browser(t);
+  const instance = env.instance();
+  const legacy = createInstance({ appId: env.namespace, namespace: "legacy-fixture" });
+  t.after(() => stop(legacy));
+  const identity = await legacy.createKey();
+  if (existingKey) await instance.importKey(identity);
+  const resourceId = `urn:myfield:bucket:${env.namespace}`;
+  const wire = {
+    resource_id: resourceId,
+    mf_instance_id: identity.instanceId,
+    mf_instance_wrapping_jwk: identity.wrappingPublicJwk,
+    mf_request_id: "legacy-request",
+    state: "legacy-state",
+  };
+  const { bucketAccessGrant: grant } = await buildApprovedCallback(wire, env.win.location.href);
+  await assert.rejects(instance.importKey(identity, { bucketGrant: grant, apiUrl: "https://migration.example/path" }), code("NOT_AUTHORIZED"));
+  const { bucketAccessGrant: otherBucketGrant } = await buildApprovedCallback(wire, env.win.location.href, { remoteBucketId: "other.example" });
+  await assert.rejects(instance.importKey(identity, { bucketGrant: otherBucketGrant, apiUrl: "https://migration.example" }), code("NOT_AUTHORIZED"));
+  assert.equal((await instance.getKey())?.instanceId ?? null, existingKey ? identity.instanceId : null);
+  assert.equal(await instance.resume(), "disconnected");
+
+  if (existingKey) {
+    const alternate = createInstance({ appId: env.namespace, namespace: "alternate-fixture" });
+    t.after(() => stop(alternate));
+    const alternateKey = await alternate.createKey();
+    const sameSigningDifferentWrapping = {
+      ...identity,
+      wrappingPublicJwk: alternateKey.wrappingPublicJwk,
+      wrappingPrivateKey: alternateKey.wrappingPrivateKey,
+    };
+    await assert.rejects(instance.importKey(sameSigningDifferentWrapping, {
+      bucketGrant: grant, apiUrl: "https://migration.example",
+    }), code("KEY_EXISTS"));
+  }
+
+  await instance.importKey(identity, { bucketGrant: grant, apiUrl: "https://migration.example" });
+  await instance.importKey(identity, { bucketGrant: grant, apiUrl: "https://replacement.example" });
+  assert.equal(env.calls.length, 0);
+  assert.equal(await grantedApiOrigin(env.auth, env.namespace), "https://migration.example");
+
+  env.setHandler(call => call.url.pathname.endsWith("instance-challenge")
+    ? Response.json({ challengeId: "challenge", challenge: "value" })
+    : Response.json({ code: "GRANT_NOT_FOUND" }, { status: 403 }));
+  await assert.rejects(instance.resume({ autoSync: false }), code("NOT_AUTHORIZED"));
+
+  env.resetHandler();
+  assert.equal(await instance.resume({ autoSync: false }), "connected");
+  const session = env.calls.at(-1);
+  assert.equal(session.url.origin, "https://migration.example");
+  const request = JSON.parse(session.body);
+  assert.equal(request.instanceId, identity.instanceId);
+  assert.equal(request.mfid, grant.mfid);
+  assert.equal(request.resourceId, resourceId);
+  const bucketKey = await instance.remote.getBucket().getBucketKey();
+  assert.equal(bucketKey.bucketId, env.namespace);
+  assert.equal(bucketKey.keyId, grant.keyId);
+  assert.equal(env.opened.length, 0);
+});
+
+test("importKey rejects malformed options and retains key-only import across disconnect", async t => {
+  const env = browser(t);
+  const instance = env.instance();
+  const { createInstanceKey } = await import("../src/auth/keys.ts");
+  const key = await createInstanceKey();
+  for (const options of [null, [], { force: true }, { bucketGrant: {} }]) {
+    await assert.rejects(instance.importKey(key, options), code("INVALID_INPUT"));
+  }
+  assert.equal(await instance.getKey(), null);
+  await Promise.all([instance.importKey(key), instance.disconnect()]);
+  assert.equal((await instance.getKey()).instanceId, key.instanceId);
+});
+
+test("concurrent grant imports fill the same saved key once and disconnect cancels import", async t => {
+  const env = browser(t);
+  const first = env.instance(), second = env.instance();
+  const key = await first.createKey();
+  const { bucketAccessGrant } = await buildApprovedCallback({
+    resource_id: `urn:myfield:bucket:${env.namespace}`,
+    mf_instance_id: key.instanceId,
+    mf_instance_wrapping_jwk: key.wrappingPublicJwk,
+    mf_request_id: "legacy", state: "legacy",
+  }, env.win.location.href);
+  const importGrant = (instance, origin) => instance.importKey(key, { bucketGrant: bucketAccessGrant, apiUrl: origin });
+  const pending = importGrant(first, "https://cancelled.example");
+  await Promise.all([assert.rejects(pending, { name: "AbortError" }), first.disconnect()]);
+  assert.equal(await grantedApiOrigin(env.auth, env.namespace), null);
+
+  await Promise.all([
+    importGrant(first, "https://first.example"),
+    importGrant(second, "https://second.example"),
+  ]);
+  const origin = await grantedApiOrigin(env.auth, env.namespace);
+  assert.ok(["https://first.example", "https://second.example"].includes(origin));
+  await importGrant(first, "https://third.example");
+  assert.equal(await grantedApiOrigin(env.auth, env.namespace), origin);
 });
 
 test("importKey is scoped to appId and rejects an orphan instance-key record", async t => {

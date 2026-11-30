@@ -69,6 +69,33 @@ export declare type BucketBinaryValue = {
     arrayBuffer(): Promise<ArrayBuffer>;
 };
 
+/** An issued bucket authorization and the bucket key wrapped for its target device.
+ * @public
+ */
+export declare type BucketGrant = {
+    v: 1;
+    grantRecordId: string;
+    mfid: string;
+    resourceId: string;
+    instanceId: string;
+    issuedAt: string;
+    keyId: string;
+    capabilities: ("read" | "write")[];
+    envelope: {
+        kind: "bucket-key";
+        bucketId: string;
+        keyId: string;
+        targetInstanceId: string;
+        targetWrappingPublicJwk: JsonWebKey;
+        ephemeralPublicJwk: JsonWebKey;
+        wrapAlg: "ECDH-HKDF-SHA-256/AES-GCM-256";
+        salt: string;
+        iv: string;
+        aad: string;
+        ciphertext: string;
+    };
+};
+
 /** Current object heads and the starting cursor for feed catch-up.
  * @public
  */
@@ -225,8 +252,11 @@ export declare type Instance = {
     getKey(): Promise<InstanceKey | null>;
     /** Creates an identity when disconnected; rejects if a key already exists. */
     createKey(): Promise<InstanceKey>;
-    /** Validates and saves an identity when disconnected; does not import grants. */
-    importKey(key: InstanceKey): Promise<void>;
+    /** Saves a device identity while disconnected. A matching grant for the default bucket may be imported with it. Use resume() to verify access with the server. */
+    importKey(key: InstanceKey, options?: {
+        bucketGrant: BucketGrant;
+        apiUrl: string;
+    }): Promise<void>;
     /** Removes the identity and dependent authorization when disconnected. */
     removeKey(): Promise<void>;
     /** Restores saved authorization without prompting. Load local data first. */
@@ -322,7 +352,7 @@ export declare interface RemoteBucket {
     getIndex(options?: RequestOptions): Promise<BucketIndex>;
     /** Reads a feed page; continue from cursor while hasMore is true. */
     listFeed(options?: PageOptions): Promise<FeedPage>;
-    /** Awaits subscription readiness and yields hints. Catch up after subscribing; no automatic reconnect. */
+    /** Resolves when the change feed is ready. Abort or close the stream to stop. */
     watchFeed(options?: RequestOptions): Promise<AsyncGenerator<FeedHint>>;
 }
 

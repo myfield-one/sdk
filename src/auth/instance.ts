@@ -15,15 +15,15 @@ import { createIndexedDbStorageAdapter, type StorageAdapter } from "../bucket/st
 import type { AuthInstance } from "./keys.ts";
 import { createInstanceKeyStore } from "./store.ts";
 import { ClientError } from "../errors.ts";
-import type { AuthCapability, InstanceAuthContext, BucketAccess, AuthCallbackResult, BucketAccessGrant } from "./types.ts";
+import type { AuthCapability, InstanceAuthContext, BucketAccess, AuthCallbackResult, BucketGrant } from "./types.ts";
 import { buildAuthRequestFragment, parseEncryptedAuthAuthorizationResultFragment, decryptEncryptedAuthAuthorizationResult,
-  normalizeBucketAccessGrant, type StoredAuthAuthorizationResult, type EncryptedAuthAuthorizationResultEnvelope } from "./authorization.ts";
+  normalizeBucketGrant, type StoredAuthAuthorizationResult, type EncryptedAuthAuthorizationResultEnvelope } from "./authorization.ts";
 import { bucketResourceId, parseBucketResourceId, requireValidBucketId, isValidMfid, resolveAppId } from "./identifiers.ts";
 import { createSessionClient } from "../remote/session.ts";
 import { createSession, type CloudSessionCredential } from "./session.ts";
 
-export type { AuthCapability, InstanceAuthContext, BucketAccess, AuthCallbackResult, BucketAccessGrant } from "./types.ts";
-export { decryptEncryptedAuthAuthorizationResult, normalizeBucketAccessGrant } from "./authorization.ts";
+export type { AuthCapability, InstanceAuthContext, BucketAccess, AuthCallbackResult, BucketGrant } from "./types.ts";
+export { decryptEncryptedAuthAuthorizationResult, normalizeBucketGrant } from "./authorization.ts";
 export { bucketResourceId, isValidBucketId } from "./identifiers.ts";
 export type { AuthInstance } from "./keys.ts";
 export type { CloudSessionCredential } from "./session.ts";
@@ -314,7 +314,7 @@ export function createInstanceAuthClient(options: InstanceAuthClientOptions = {}
       const cacheKey = `${mfid}:${safeBucketId}:${authInstance.instanceId}`;
       const cached = bucketAccessCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now()) return cached.access;
-      const grant = normalizeBucketAccessGrant(context.bucketAccessGrant);
+      const grant = normalizeBucketGrant(context.bucketAccessGrant);
       const remoteResourceId = context.remoteResourceId || resourceId;
       if (!grant || grant.mfid !== mfid || grant.instanceId !== authInstance.instanceId || grant.resourceId !== remoteResourceId) {
         throw new Error("bucket access grant unavailable; reauthorize required");

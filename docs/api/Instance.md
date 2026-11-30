@@ -55,15 +55,18 @@ Creates an identity when disconnected; rejects if a key already exists.
 
 ### importKey()
 
-> **importKey**(`key`): `Promise`\<`void`\>
+> **importKey**(`key`, `options?`): `Promise`\<`void`\>
 
-Validates and saves an identity when disconnected; does not import grants.
+Saves a device identity while disconnected. A matching grant for the default bucket may be imported with it. Use resume() to verify access with the server.
 
 #### Parameters
 
 | Parameter | Type |
 | ------ | ------ |
 | `key` | [`InstanceKey`](InstanceKey.md) |
+| `options?` | \{ `bucketGrant`: [`BucketGrant`](BucketGrant.md); `apiUrl`: `string`; \} |
+| `options.bucketGrant` | [`BucketGrant`](BucketGrant.md) |
+| `options.apiUrl` | `string` |
 
 #### Returns
 

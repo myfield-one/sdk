@@ -90,5 +90,5 @@ export async function buildApprovedCallback(authRequestWire, redirectUri, option
   callback.searchParams.set("mf_request_id", authRequestWire.mf_request_id);
   callback.searchParams.set("mf_result", "approved");
   callback.hash = `mf_auth_result=${b64url(utf8(JSON.stringify(envelope)))}`;
-  return { callbackUrl: callback.toString(), rawBucketKey };
+  return { callbackUrl: callback.toString(), rawBucketKey, bucketAccessGrant };
 }

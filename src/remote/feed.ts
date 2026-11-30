@@ -1,5 +1,6 @@
 import { ClientError } from "../errors.ts";
-import { invalidResponse, isRecord } from "./http.ts";
+import { isRecord } from "./http.ts";
+import type { RemoteBucketClient } from "./bucket.ts";
 
 /** An object/version notification that prompts feed catch-up, not an object payload.
  * @public
@@ -11,73 +12,110 @@ export function isFeedHint(value: unknown): value is FeedHint {
     && typeof value.versionId === "string" && value.versionId.length > 0;
 }
 
-export async function openFeedStream(response: Response, signal?: AbortSignal): Promise<AsyncGenerator<FeedHint>> {
-  const stream = readFeedStream(response, signal);
-  await stream.next();
-  // The only undefined yield is the readiness marker consumed above.
-  return stream as AsyncGenerator<FeedHint>;
+const MIN_POLL_MS = 60_000;
+const MAX_POLL_MS = 60 * MIN_POLL_MS;
+
+function waitForPoll(delay: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  if (!delay) return Promise.resolve();
+
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, delay);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
-async function* readFeedStream(response: Response, signal?: AbortSignal): AsyncGenerator<FeedHint | undefined> {
-  if (!response.body || response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "text/event-stream") {
-    await response.body?.cancel().catch(() => {});
-    throw invalidResponse(response, "Expected an event stream");
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  const cancel = () => { void reader.cancel(signal?.reason).catch(() => {}); };
-  signal?.addEventListener("abort", cancel, { once: true });
-  let buffer = "", event = "", data: string[] = [], ready = false;
-  try {
-    signal?.throwIfAborted();
+export async function watchHttpFeed(
+  bucket: Pick<RemoteBucketClient, "getIndex" | "listFeed">,
+  ...sources: (AbortSignal | undefined)[]
+): Promise<AsyncGenerator<FeedHint>> {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const listeners = sources.filter(source => source !== undefined).map(source => {
+    const abort = () => controller.abort(source.reason);
+    if (source.aborted) abort();
+    else if (!signal.aborted) source.addEventListener("abort", abort, { once: true });
+    return () => source.removeEventListener("abort", abort);
+  });
+  const cleanup = () => listeners.forEach(remove => remove());
+  signal.addEventListener("abort", cleanup, { once: true });
+  let interval = MIN_POLL_MS;
+  const lengthenInterval = () => { interval = Math.min(interval * 2, MAX_POLL_MS); };
+  const retryDelay = (error: unknown) => {
+    signal.throwIfAborted();
+    if (!(error instanceof ClientError) || !error.retryable) throw error;
+    const delay = Math.max(interval, error.retryAfterMs ?? 0);
+    lengthenInterval();
+    return delay;
+  };
+
+  let cursor: string | null;
+  async function readCursor() {
     for (;;) {
-      let chunk: ReadableStreamReadResult<Uint8Array>;
-      try { chunk = await reader.read(); }
-      catch (cause) {
-        signal?.throwIfAborted();
-        throw new ClientError("NETWORK_ERROR", "Feed stream interrupted", { retryable: true, cause });
-      }
-      signal?.throwIfAborted();
-      buffer += decoder.decode(chunk.value, { stream: !chunk.done });
-      let match: RegExpExecArray | null;
-      while ((match = /\r\n|\r|\n/.exec(buffer)) !== null) {
-        if (!chunk.done && match.index === buffer.length - 1 && match[0] === "\r") break;
-        const line = buffer.slice(0, match.index);
-        buffer = buffer.slice(match.index + match[0].length);
-        if (line === "") {
-          if (event === "sync-ready" && data.length && !ready) {
-            ready = true;
-            yield undefined;
-          } else if (event === "sync-feed" && data.length) {
-            if (!ready) throw invalidResponse(response, "Feed change received before readiness");
-            let value: unknown;
-            try { value = JSON.parse(data.join("\n")); }
-            catch (cause) { throw invalidResponse(response, "Invalid feed event", cause); }
-            const entries: unknown[] = isRecord(value) && Array.isArray(value.entries) ? value.entries : [value];
-            if (!entries.every(isFeedHint)) throw invalidResponse(response, "Invalid feed hint");
-            for (const entry of entries) {
-              signal?.throwIfAborted();
-              if (isFeedHint(entry)) yield { objectId: entry.objectId, versionId: entry.versionId };
-            }
-          }
-          event = "";
-          data = [];
-        } else if (!line.startsWith(":")) {
-          const colon = line.indexOf(":");
-          const field = colon < 0 ? line : line.slice(0, colon);
-          const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
-          if (field === "event") event = value;
-          if (field === "data") data.push(value);
+      signal.throwIfAborted();
+      try { return (await bucket.getIndex({ signal })).feedCursor; }
+      catch (error) { await waitForPoll(retryDelay(error), signal); }
+    }
+  }
+  try { cursor = await readCursor(); }
+  catch (error) { cleanup(); throw error; }
+
+  let closed = false;
+  async function* hints(): AsyncGenerator<FeedHint> {
+    let delay = 0;
+    interval = MIN_POLL_MS;
+    try {
+      for (;;) {
+        await waitForPoll(delay, signal);
+        let page;
+        try { page = await bucket.listFeed({ cursor, signal }); }
+        catch (error) {
+          delay = retryDelay(error);
+          continue;
+        }
+        signal.throwIfAborted();
+        if ((page.hasMore || page.entries.length) && (!page.cursor || page.cursor === cursor)) {
+          throw new ClientError("INVALID_RESPONSE", "Feed cursor did not advance");
+        }
+        cursor = page.cursor;
+        const latest = new Map(page.entries.map(({ objectId, versionId }) => [objectId, { objectId, versionId }]));
+        if (page.hasMore || latest.size) interval = MIN_POLL_MS;
+        delay = interval;
+        if (!page.hasMore && !latest.size) lengthenInterval();
+        for (const hint of latest.values()) {
+          signal.throwIfAborted();
+          yield hint;
         }
       }
-      if (chunk.done) {
-        if (!ready) throw invalidResponse(response, "Feed ended before readiness");
-        break;
-      }
+    } catch (error) {
+      if (!closed) throw error;
+    } finally {
+      cleanup();
     }
-  } finally {
-    signal?.removeEventListener("abort", cancel);
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
   }
+
+  const stream = hints();
+  const close = () => {
+    closed = true;
+    controller.abort();
+    cleanup();
+  };
+  const watched: AsyncGenerator<FeedHint> = {
+    next: () => stream.next(),
+    return(value) { close(); return stream.return(value); },
+    throw(error) { close(); return stream.throw(error); },
+    [Symbol.asyncIterator]() { return watched; },
+  };
+  const asyncDispose = Reflect.get(Symbol, "asyncDispose");
+  if (typeof asyncDispose === "symbol") {
+    Object.defineProperty(watched, asyncDispose, { value: async () => { await watched.return(undefined); } });
+  }
+  return watched;
 }

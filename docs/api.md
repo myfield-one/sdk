@@ -144,17 +144,25 @@ splitting files across objects.
 | --- | --- |
 | `instance.getKey()` | Return the saved `InstanceKey`, or null. |
 | `instance.createKey()` | Generate, save and return an `InstanceKey`. |
-| `instance.importKey(key)` | Validate and save an existing key. |
+| `instance.importKey(key, options?)` | Validate and save an existing key. Pass `{ bucketGrant, apiUrl }` to also import its grant. |
 | `instance.removeKey()` | Remove the identity and dependent authorization. |
+
+To migrate authorization, pass the original device's [`BucketGrant`](./api/BucketGrant.md)
+for the default bucket and a trusted HTTP(S) API origin or `/v1/api/sync` URL
+without credentials, query, or fragment. An existing SDK grant takes precedence.
+Call `resume()` to verify access and obtain a session.
 
 [`InstanceKey`](../types/index.d.ts) contains instanceId, signing/wrapping public JWKs,
 nonextractable private CryptoKeys and createdAt.
 
 | Error | Meaning |
 | --- | --- |
-| `KEY_EXISTS` | Creation/import found an existing key, including the same ID. |
+| `INVALID_INPUT` | The key or import options have an invalid shape. |
+| `KEY_EXISTS` | Creation/import found an existing key. Grant import allows the same key. |
 | `INVALID_STATE` | Key changes require disconnected Instance and Local connections. |
 | `INVALID_INSTANCE_KEY` | Damaged records: getKey/connect reject; resume returns disconnected and reports the error through state. |
+| `NOT_AUTHORIZED` | Grant or API URL failed validation. |
+| `AbortError` | A disconnect interrupted grant import. |
 
 ## Connection API
 
@@ -294,6 +302,9 @@ evidence. `listVersions` lists committed versions, not a complete parent graph.
 
 Await `watchFeed` before catching up the feed. Each hint prompts another catch-up.
 Abort or close the stream to stop; it does not reconnect automatically.
+
+HTTP polling backs off from 1 minute to 1 hour while idle and resets on updates.
+Each poll reads one page. Retryable failures honor `Retry-After`.
 
 ```js
 const stream = await remote.watchFeed({ signal });

@@ -29,6 +29,7 @@ import { ClientError, NotConnectedError } from "./errors.ts";
 import { randomId } from "./internal/encoding.ts";
 import { resolveAppId } from "./auth/identifiers.ts";
 import type { InstanceKey } from "./auth/keys.ts";
+import type { BucketGrant } from "./auth/types.ts";
 
 import { createInstanceConnection, normalizeAuthUrl } from "./remote/connection.ts";
 import type { RemoteBucket } from "./remote/bucket.ts";
@@ -130,8 +131,8 @@ export type Instance = {
   getKey(): Promise<InstanceKey | null>;
   /** Creates an identity when disconnected; rejects if a key already exists. */
   createKey(): Promise<InstanceKey>;
-  /** Validates and saves an identity when disconnected; does not import grants. */
-  importKey(key: InstanceKey): Promise<void>;
+  /** Saves a device identity while disconnected. A matching grant for the default bucket may be imported with it. Use resume() to verify access with the server. */
+  importKey(key: InstanceKey, options?: { bucketGrant: BucketGrant; apiUrl: string }): Promise<void>;
   /** Removes the identity and dependent authorization when disconnected. */
   removeKey(): Promise<void>;
   /** Restores saved authorization without prompting. Load local data first. */
@@ -725,8 +726,9 @@ function normalizeNamespace(value: string | undefined): string {
 function prefixedAdapter(adapter: StorageAdapter, prefix: string): StorageAdapter {
   return {
     ...(adapter.removePrefix ? { removePrefix: (keyPrefix: string) => adapter.removePrefix!(`${prefix}${keyPrefix}`) } : {}),
-    ...(adapter.insertIfEmpty ? { insertIfEmpty: (keyPrefix: string, entries: { key: string; value: unknown }[]) =>
-      adapter.insertIfEmpty!(`${prefix}${keyPrefix}`, entries.map(entry => ({ ...entry, key: `${prefix}${entry.key}` }))) } : {}),
+    ...(adapter.insertIfEmpty ? { insertIfEmpty: (keyPrefix, entries, condition) =>
+      adapter.insertIfEmpty!(`${prefix}${keyPrefix}`, entries.map(entry => ({ ...entry, key: `${prefix}${entry.key}` })),
+        condition && { ...condition, key: `${prefix}${condition.key}` }) } : {}),
     get: (key) => adapter.get(`${prefix}${key}`),
     set: (key, value) => adapter.set(`${prefix}${key}`, value),
     remove: (key) => adapter.remove(`${prefix}${key}`),
