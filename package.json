@@ -1,6 +1,6 @@
 {
   "name": "@myfield/sdk",
-  "version": "0.9.3-alpha.0",
+  "version": "0.9.3-alpha.1",
   "description": "MyField SDK for third-party web apps: local-first object storage, end-to-end-encrypted sync, and internal MyField authorization.",
   "license": "Apache-2.0",
   "author": "OPENTECH AI PTE. LTD.",
