@@ -144,17 +144,13 @@ splitting files across objects.
 | --- | --- |
 | `instance.getKey()` | Return the saved `InstanceKey`, or null. |
 | `instance.createKey()` | Generate, save and return an `InstanceKey`. |
-| `instance.importKey(key, { bucketGrant, apiUrl }?)` | Save an existing key and optionally its saved grant for the default bucket. |
+| `instance.importKey(key, options?)` | Validate and save an existing key. Pass `{ bucketGrant, apiUrl }` to also import its grant. |
 | `instance.removeKey()` | Remove the identity and dependent authorization. |
 
-To migrate an existing authorization, pass the issued [`BucketGrant`](./api/BucketGrant.md)
-and a trusted `apiUrl`. The grant and its key envelope must match the original device
-and default bucket, with at least one `read` or `write` capability. Grant and key IDs
-use `ar_` and `bk_` followed by 32 lowercase hex characters.
-
-Use an absolute HTTP(S) origin or its `/v1/api/sync` URL, without credentials, query,
-or fragment. Import fills in a missing grant for the same key and preserves existing
-SDK authorization. Call `resume()` to verify access and obtain a session.
+To migrate authorization, pass the original device's [`BucketGrant`](./api/BucketGrant.md)
+for the default bucket and a trusted HTTP(S) API origin or `/v1/api/sync` URL
+without credentials, query, or fragment. An existing SDK grant takes precedence.
+Call `resume()` to verify access and obtain a session.
 
 [`InstanceKey`](../types/index.d.ts) contains instanceId, signing/wrapping public JWKs,
 nonextractable private CryptoKeys and createdAt.
@@ -162,10 +158,10 @@ nonextractable private CryptoKeys and createdAt.
 | Error | Meaning |
 | --- | --- |
 | `INVALID_INPUT` | The key or import options have an invalid shape. |
-| `KEY_EXISTS` | Creation or key-only import found an existing key. Grant import found a different key. |
-| `INVALID_STATE` | Key changes require disconnected Instance and Local connections. Also reported if the saved key changes during grant import. |
+| `KEY_EXISTS` | Creation/import found an existing key. Grant import allows the same key. |
+| `INVALID_STATE` | Key changes require disconnected Instance and Local connections. |
 | `INVALID_INSTANCE_KEY` | Damaged records: getKey/connect reject; resume returns disconnected and reports the error through state. |
-| `NOT_AUTHORIZED` | Import found an incompatible grant or unsupported API URL, or `resume()` was denied. |
+| `NOT_AUTHORIZED` | Grant or API URL failed validation. |
 | `AbortError` | A disconnect interrupted grant import. |
 
 ## Connection API
@@ -294,7 +290,7 @@ All Remote requests support cancellation with `{ signal }` and do not automatica
 | `listFeed({cursor, limit})` | One page of entries, `cursor`, `hasMore`. |
 | `getCurrent(id, {knownVersionId})` | Current head with ancestry evidence in `history`. |
 | `listVersions(id, versionId, {cursor, limit})` | Metadata plus `history` and `nextCursor`. |
-| `watchFeed({ signal })` | Resolves when ready and yields `{objectId, versionId}` hints. |
+| `watchFeed()` | Resolves after subscription; returns a stream of `{objectId, versionId}` hints. |
 
 Cursors are opaque; null or omitted starts at the beginning. Read feed pages from
 `index.feedCursor` while `hasMore`. For `listVersions`, keep the same object/version
@@ -304,11 +300,11 @@ With `knownVersionId`, `getCurrent` returns newest-first ancestry evidence: a no
 `history` proves ancestry, `[]` means no stored proof, and `null` means incomplete
 evidence. `listVersions` lists committed versions, not a complete parent graph.
 
-Await `watchFeed()` before catching up. Each hint prompts another catch-up.
-This release uses HTTP polling. Quiet polls back off from 1 minute to 1 hour.
-Updates reset the delay. Apps handle any extra checks on page return or
-reconnect. Temporary failures back off and honor `Retry-After`.
-Abort or close the stream to stop. A terminal error ends the subscription.
+Await `watchFeed` before catching up the feed. Each hint prompts another catch-up.
+Abort or close the stream to stop; it does not reconnect automatically.
+
+HTTP polling backs off from 1 minute to 1 hour while idle and resets on updates.
+Retryable failures honor `Retry-After`.
 
 ```js
 const stream = await remote.watchFeed({ signal });
