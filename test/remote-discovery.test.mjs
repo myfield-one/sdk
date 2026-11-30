@@ -113,14 +113,16 @@ test("invalid pagination fails before HTTP without imposing a Worker maximum", a
   }
   assert.equal(calls.length, 0);
 });
-test("watchFeed is ready after the snapshot and follows the HTTP cursor across pages", async () => {
+test("watchFeed is ready with an empty snapshot cursor and paces historical pages", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const flush = () => new Promise(resolve => setImmediate(resolve));
   const { remote, calls } = setup(call => {
     if (call.url.pathname.endsWith("objects:index")) {
-      return Response.json({ bucketId: "bucket", objects: [hint], feedCursor: "snapshot", hasMoreFeed: true });
+      return Response.json({ bucketId: "bucket", objects: [], feedCursor: null, hasMoreFeed: true });
     }
     const cursor = call.url.searchParams.get("cursor");
-    if (cursor === "snapshot") return Response.json({
-      entries: [{ ...hint, versionId: "E" }, { ...hint, versionId: "F" }], cursor: "page:1", hasMore: true,
+    if (cursor === null) return Response.json({
+      entries: [{ ...hint, versionId: "E" }, { ...hint, versionId: "F", extra: true }], cursor: "page:1", hasMore: true,
     });
     assert.equal(cursor, "page:1");
     return Response.json({ entries: [{ ...hint, versionId: "G" }], cursor: "page:2", hasMore: false });
@@ -128,7 +130,13 @@ test("watchFeed is ready after the snapshot and follows the HTTP cursor across p
   const stream = await remote.watchFeed();
   assert.equal(calls.length, 1);
   assert.deepEqual(await stream.next(), { done: false, value: { ...hint, versionId: "F" } });
-  assert.deepEqual(await stream.next(), { done: false, value: { ...hint, versionId: "G" } });
+  const nextPage = stream.next();
+  await flush();
+  t.mock.timers.tick(59_999);
+  await flush();
+  assert.equal(calls.length, 2);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await nextPage, { done: false, value: { ...hint, versionId: "G" } });
   const pending = stream.next();
   await stream.return(undefined);
   assert.equal((await pending).done, true);

@@ -70,7 +70,6 @@ export async function watchHttpFeed(
   let closed = false;
   async function* hints(): AsyncGenerator<FeedHint> {
     let delay = 0;
-    let foundChanges = false;
     interval = MIN_POLL_MS;
     try {
       for (;;) {
@@ -86,19 +85,13 @@ export async function watchHttpFeed(
           throw new ClientError("INVALID_RESPONSE", "Feed cursor did not advance");
         }
         cursor = page.cursor;
-        const latest = new Map(page.entries.map(hint => [hint.objectId, hint]));
-        foundChanges ||= latest.size > 0;
+        const latest = new Map(page.entries.map(({ objectId, versionId }) => [objectId, { objectId, versionId }]));
+        if (page.hasMore || latest.size) interval = MIN_POLL_MS;
+        delay = interval;
+        if (!page.hasMore && !latest.size) lengthenInterval();
         for (const hint of latest.values()) {
           signal.throwIfAborted();
           yield hint;
-        }
-        if (page.hasMore) {
-          delay = 0;
-        } else {
-          if (foundChanges) interval = MIN_POLL_MS;
-          delay = interval;
-          if (!foundChanges) lengthenInterval();
-          foundChanges = false;
         }
       }
     } catch (error) {

@@ -304,7 +304,7 @@ Await `watchFeed` before catching up the feed. Each hint prompts another catch-u
 Abort or close the stream to stop; it does not reconnect automatically.
 
 HTTP polling backs off from 1 minute to 1 hour while idle and resets on updates.
-Retryable failures honor `Retry-After`.
+Each poll reads one page. Retryable failures honor `Retry-After`.
 
 ```js
 const stream = await remote.watchFeed({ signal });
