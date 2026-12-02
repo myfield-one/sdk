@@ -8,6 +8,8 @@ export type RemoteClientOptions = {
   bucketId: string;
   getCredential(): { token: string } | Promise<{ token: string }>;
   fetch?: typeof globalThis.fetch;
+  WebSocket?: typeof globalThis.WebSocket;
+  signal?: AbortSignal;
 };
 
 export type RemoteClient = { getBucket(): RemoteBucketClient };
@@ -33,6 +35,15 @@ export function createRemoteClient(options: RemoteClientOptions): RemoteClient {
     return httpRequest(path, { ...init, headers });
   };
 
-  const bucket = createBucketClient(request, bucketId);
+  const socketBase = new URL(options.apiBase);
+  socketBase.protocol = socketBase.protocol === "https:" ? "wss:" : "ws:";
+  const openSocket = (path: string, protocols: string[]): WebSocket => {
+    const Socket = options.WebSocket ?? globalThis.WebSocket;
+    if (typeof Socket !== "function") throw new ClientError("FEED_TRANSPORT_UNAVAILABLE", "WebSocket is not available");
+    const url = new URL(path, socketBase);
+    try { return new Socket(url.href, protocols); }
+    catch (cause) { throw new ClientError("NETWORK_ERROR", "Feed socket could not connect", { retryable: true, cause }); }
+  };
+  const bucket = createBucketClient(request, bucketId, { openSocket, signal: options.signal });
   return { getBucket: () => bucket };
 }

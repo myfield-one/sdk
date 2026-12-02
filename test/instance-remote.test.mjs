@@ -6,6 +6,7 @@ import { createInstance, ClientError } from "../src/index.ts";
 import { createInstanceAuthClient } from "../src/auth/instance.ts";
 import { createIndexedDbStorageAdapter } from "../src/bucket/store.ts";
 import { decodeAuthRequestFragment, buildApprovedCallback } from "./auth-fixture.mjs";
+import { feedTicketResponse, installFakeWebSocket } from "./helpers.mjs";
 
 const stop = instance => instanceTestCleanup.get(instance)?.();
 async function grantedApiOrigin(storage, appId, bucketId = appId) {
@@ -698,21 +699,48 @@ test("Instance forwards discovery methods using the authorized remote bucket", a
   assert.deepEqual((await remote.listVersions("note", "v1")).history, ["v1"]);
 });
 
-test("Instance feed authorization failure disconnects the SDK and cancels other watchers", async t => {
+for (const [status, errorCode] of [[401, "TOKEN_REVOKED"], [403, "GRANT_REVOKED"], [403, "GRANT_CAPABILITY_MISMATCH"]])
+test(`stream ${status} ${errorCode} respects Instance authorization classification`, async t => {
   const env = browser(t), instance = env.instance();
   const connecting = instance.connect(); await env.approve(); await connecting;
-  const remote = instance.remote.getBucket();
-  env.setHandler(call => {
-    if (call.url.pathname.endsWith("objects:index")) {
-      return Response.json({ bucketId: "app.example.com", objects: [], feedCursor: "ready", hasMoreFeed: false });
-    }
-    return Response.json({ code: "GRANT_REVOKED" }, { status: 403 });
-  });
-  const stream = await remote.watchFeed(), other = await remote.watchFeed();
-  await assert.rejects(stream.next(), code("NOT_AUTHORIZED"));
+  env.setHandler(() => Response.json({ code: errorCode }, { status }));
+  const unauthorized = errorCode !== "GRANT_CAPABILITY_MISMATCH";
+  await assert.rejects(instance.remote.getBucket().watchFeed(), error => error.code === (unauthorized ? "NOT_AUTHORIZED" : errorCode) && error.status === status);
+  assert.equal(instance.state, unauthorized ? "disconnected" : "connected");
+  assert.equal(env.opened.length, 1);
+});
+
+test("disconnect aborts an active socket without emitting buffered stale hints", async t => {
+  const env = browser(t), sockets = installFakeWebSocket(t), instance = env.instance();
+  const connecting = instance.connect(); await env.approve(); await connecting;
+  env.setHandler(() => feedTicketResponse());
+  const opening = instance.remote.getBucket().watchFeed();
+  await until(() => sockets.length === 1);
+  sockets[0].ready();
+  const stream = await opening;
+  sockets[0].message({ type: "hints", entries: [{ objectId: "note", versionId: "v1" }] });
+  await instance.disconnect();
+  await assert.rejects(stream.next(), error => error.name === "AbortError");
+  assert.equal(sockets[0].closeCalls.length, 1);
   assert.equal(instance.state, "disconnected");
-  await assert.rejects(other.next(), code("NOT_AUTHORIZED"));
-  await assert.rejects(remote.getCurrent("note"), code("NOT_AUTHORIZED"));
+});
+
+test("a late ticket authorization failure cannot invalidate a reconnected Instance", async t => {
+  const env = browser(t), instance = env.instance();
+  installFakeWebSocket(t);
+  const connecting = instance.connect(); await env.approve(); await connecting;
+  const gate = deferred();
+  env.setHandler(() => gate.promise);
+  const pending = instance.remote.getBucket().watchFeed();
+  await until(() => env.calls.at(-1).url.pathname.endsWith("/feed/ticket"));
+  await instance.disconnect();
+  env.resetHandler();
+  const reconnecting = instance.connect();
+  await until(() => env.opened.length === 2 && env.opened.at(-1).location.href.includes("authRequest"));
+  await env.approve(); await reconnecting;
+  gate.resolve(Response.json({ code: "GRANT_REVOKED" }, { status: 403 }));
+  await assert.rejects(pending, error => error.name === "AbortError");
+  assert.equal(instance.state, "connected");
 });
 
 for (const confirmed of [true, false])
@@ -740,6 +768,53 @@ test(`parsed commit ${confirmed ? "success" : "invalid acknowledgement"} survive
   assert.equal(instance.state, "disconnected");
 });
 
+
+async function openInstanceFeed(t) {
+  const env = browser(t), sockets = installFakeWebSocket(t), instance = env.instance();
+  const connecting = instance.connect(); await env.approve(); await connecting;
+  env.setHandler(() => feedTicketResponse());
+  const opening = instance.remote.getBucket().watchFeed();
+  await until(() => sockets.length === 1);
+  return { env, instance, socket: sockets[0], opening };
+}
+
+test("closing an Instance stream before iteration releases the subscription", async t => {
+  const { instance, socket, opening } = await openInstanceFeed(t);
+  socket.ready();
+  const stream = await opening;
+  await stream.return();
+  assert.equal(socket.closeCalls.length, 1);
+  assert.equal(instance.state, "connected");
+});
+
+test("disconnect while awaiting subscription rejects with AbortError", async t => {
+  const { instance, socket, opening } = await openInstanceFeed(t);
+  socket.open();
+  const rejected = assert.rejects(opening, error => error.name === "AbortError");
+  await tick();
+  await instance.disconnect(); await rejected;
+  assert.equal(socket.closeCalls.length, 1); assert.equal(instance.state, "disconnected");
+});
+
+for (const mode of ["asyncDispose", "await using"])
+test(`${mode} closes an Instance subscription before iteration`, { skip: typeof Symbol.asyncDispose !== "symbol" }, async t => {
+  let dispose;
+  if (mode === "await using") {
+    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+    try { dispose = new AsyncFunction("stream", "await using subscription = stream;"); }
+    catch { t.skip("Runtime does not support await using syntax"); return; }
+  } else dispose = async stream => {
+    assert.equal(await stream[Symbol.asyncDispose](), undefined);
+    await stream[Symbol.asyncDispose]();
+  };
+  const { instance, socket, opening } = await openInstanceFeed(t);
+  socket.ready();
+  const stream = await opening;
+  try { await dispose(stream); }
+  finally { await stream.return(); }
+  assert.equal(socket.closeCalls.length, 1);
+  assert.equal(instance.state, "connected");
+});
 
 test("appId selects authorization independently from legacy storage scope", async t => {
   const env = browser(t);

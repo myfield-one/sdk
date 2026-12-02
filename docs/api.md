@@ -303,8 +303,18 @@ evidence. `listVersions` lists committed versions, not a complete parent graph.
 Await `watchFeed` before catching up the feed. Each hint prompts another catch-up.
 Abort or close the stream to stop; it does not reconnect automatically.
 
-HTTP polling backs off from 1 minute to 1 hour while idle and resets on updates.
-Each poll reads one page. Retryable failures honor `Retry-After`.
+`watchFeed` exchanges the session for a single-use ticket and opens a WebSocket;
+the ticket travels as a subprotocol, not in the URL. It sends a heartbeat and ends
+the stream with a `ClientError` that tells the caller how to reconnect:
+
+| Code | Reconnect |
+| --- | --- |
+| `FEED_SUBSCRIPTION_EXPIRED` | Immediately; the subscription lasts at most six hours or until session expiry. |
+| `NETWORK_ERROR` | With backoff and jitter; also used for a missed heartbeat or no readiness within 15 seconds. |
+| `GRANT_REVOKED` | Do not reconnect; also returned by the ticket request after revocation. The next Remote call reports `NOT_AUTHORIZED`. |
+| `FEED_TRANSPORT_UNAVAILABLE` | The API has not enabled feed sockets or predates them; retry rarely, such as on app start or return, and catch up over HTTP on app activity. |
+
+Hints can be lost. Catch up after every reconnect and on return to the app.
 
 ```js
 const stream = await remote.watchFeed({ signal });

@@ -1,7 +1,7 @@
 import { ClientError } from "../errors.ts";
 import { bytesToB64url, utf8Encode } from "../internal/encoding.ts";
 import { invalidResponse, readJson, isRecord, requireString, type RemoteRequest, type RequestOptions } from "./http.ts";
-import { watchHttpFeed, isFeedHint, type FeedHint } from "./feed.ts";
+import { FEED_SOCKET_PROTOCOL, FEED_TICKET_PROTOCOL_PREFIX, openFeedSocket, isFeedHint, type FeedHint } from "./feed.ts";
 export type { FeedHint } from "./feed.ts";
 
 /** Transport metadata. Application plaintext and private metadata must remain encrypted.
@@ -134,7 +134,26 @@ function writableId(id: string): void {
   if (id === "." || id.includes("..")) throw new ClientError("INVALID_INPUT", "Dot-segment IDs cannot be committed");
 }
 
-export function createBucketClient(request: RemoteRequest, bucketId: string): RemoteBucketClient {
+export type FeedSocketOptions = {
+  openSocket(path: string, protocols: string[]): WebSocket;
+  signal?: AbortSignal;
+};
+
+function combineSignals(a?: AbortSignal, b?: AbortSignal): AbortSignal | undefined {
+  if (!a || !b || a === b) return a ?? b;
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([a, b]);
+  const controller = new AbortController();
+  const abort = (source: AbortSignal) => () => controller.abort(source.reason);
+  if (a.aborted) controller.abort(a.reason);
+  else if (b.aborted) controller.abort(b.reason);
+  else {
+    a.addEventListener("abort", abort(a), { once: true });
+    b.addEventListener("abort", abort(b), { once: true });
+  }
+  return controller.signal;
+}
+
+export function createBucketClient(request: RemoteRequest, bucketId: string, feedSocket?: FeedSocketOptions): RemoteBucketClient {
   const root = `/v1/api/sync/buckets/${segment(bucketId)}`;
   const objectPath = (id: string) => `${root}/objects/${segment(id)}`;
   const versionPath = (id: string, versionId: string) => `${objectPath(id)}/versions/${segment(versionId)}`;
@@ -186,7 +205,28 @@ export function createBucketClient(request: RemoteRequest, bucketId: string): Re
         || typeof body.cursor !== "string" || typeof body.hasMore !== "boolean") throw invalidResponse(response);
       return body as FeedPage;
     },
-    watchFeed: options => watchHttpFeed(bucket, options?.signal),
+    async watchFeed(options = {}) {
+      options.signal?.throwIfAborted();
+      if (!feedSocket) throw new ClientError("FEED_TRANSPORT_UNAVAILABLE", "Feed sockets are not configured");
+      const signal = combineSignals(options.signal, feedSocket.signal);
+      const response = await request(`${root}/feed/ticket`, { method: "POST", signal }).catch((error: unknown) => {
+        // An uncoded 404 means the route is missing: a server from before feed sockets.
+        if (error instanceof ClientError && error.status === 404 && error.code === "HTTP_ERROR") {
+          throw new ClientError("FEED_TRANSPORT_UNAVAILABLE", "The API does not support feed sockets", { status: 404, cause: error });
+        }
+        throw error;
+      });
+      const body = await readJson(response, signal);
+      const expiresAt = Date.parse(String(body.subscriptionExpiresAt));
+      if (typeof body.ticket !== "string" || !/^[A-Za-z0-9._-]{16,512}$/.test(body.ticket) || !Number.isFinite(expiresAt)) {
+        throw invalidResponse(response);
+      }
+      const ticket = body.ticket;
+      return openFeedSocket(
+        () => feedSocket.openSocket(`${root}/feed/socket`, [FEED_SOCKET_PROTOCOL, `${FEED_TICKET_PROTOCOL_PREFIX}${ticket}`]),
+        { signal, expiresAt },
+      );
+    },
     async getPayload(objectId, versionId, options = {}) {
       return request(`${versionPath(objectId, versionId)}/payload`, { signal: options.signal });
     },

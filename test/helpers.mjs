@@ -76,3 +76,65 @@ export function createReferenceStorage() {
     },
   };
 }
+
+export const FEED_TICKET = `${"a".repeat(64)}.${"T".repeat(43)}`;
+
+export function feedTicketResponse(expiresInMs = 24 * 3600_000) {
+  return Response.json({
+    ticket: FEED_TICKET,
+    ticketExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    subscriptionExpiresAt: new Date(Date.now() + expiresInMs).toISOString(),
+  });
+}
+
+export class FakeWebSocket extends EventTarget {
+  constructor(url, protocols, registry) {
+    super();
+    this.url = new URL(url);
+    this.protocols = protocols;
+    this.readyState = 0;
+    this.sent = [];
+    this.closeCalls = [];
+    registry?.push(this);
+  }
+  send(data) {
+    if (this.readyState !== 1) throw new Error("socket is not open");
+    this.sent.push(data);
+  }
+  close(code, reason) {
+    this.closeCalls.push({ code, reason });
+    if (this.readyState < 2) this.readyState = 2;
+  }
+  open() {
+    this.readyState = 1;
+    this.dispatchEvent(new Event("open"));
+  }
+  message(data) {
+    this.dispatchEvent(new MessageEvent("message", { data: typeof data === "string" ? data : JSON.stringify(data) }));
+  }
+  ready() {
+    this.open();
+    this.message({ type: "ready", expiresAt: new Date(Date.now() + 3600_000).toISOString() });
+  }
+  serverClose(code, reason = "") {
+    this.readyState = 3;
+    this.dispatchEvent(Object.assign(new Event("close"), { code, reason }));
+  }
+}
+
+export function fakeWebSocketClass(registry) {
+  return class extends FakeWebSocket {
+    constructor(url, protocols) { super(url, protocols, registry); }
+  };
+}
+
+export function installFakeWebSocket(t) {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  const sockets = [];
+  globalThis.WebSocket = fakeWebSocketClass(sockets);
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "WebSocket", previous);
+    else delete globalThis.WebSocket;
+  });
+  return sockets;
+}
