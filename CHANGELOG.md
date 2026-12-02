@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Use ticketed WebSockets for `watchFeed()`. The SDK waits up to 15 seconds
+  for readiness and reports typed errors for expiry, revocation, network
+  failure and APIs without socket support. The caller owns reconnect and
+  HTTP catch-up.
+
 ## 0.9.3
 
 - Use HTTP polling for `watchFeed()` with the existing hint format.

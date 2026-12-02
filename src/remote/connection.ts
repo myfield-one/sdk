@@ -1,4 +1,4 @@
-import { watchHttpFeed } from "./feed.ts";
+import type { FeedHint } from "./feed.ts";
 import { normalizeBucketGrant } from "../auth/authorization.ts";
 import { createAuthorizationFlow } from "../auth/flow.ts";
 import { createInstanceAuthClient, type InstanceAuthClient, type InstanceAuthContext } from "../auth/instance.ts";
@@ -306,7 +306,7 @@ export function createInstanceConnection(deps: {
         };
         await getCredential(current.prompt || forceSessionRefresh);
         signal.throwIfAborted();
-        remoteClient = createRemoteClient({ apiBase, mfid: access.mfid, bucketId: access.bucketId, getCredential, fetch: fetchFor(signal) });
+        remoteClient = createRemoteClient({ apiBase, mfid: access.mfid, bucketId: access.bucketId, getCredential, fetch: fetchFor(signal), signal });
         localAccess = { access, signal, fetch: fetchFor(signal), sessionProvider: {
           getSession: options => handleOperation(controller, async () => {
             signal.throwIfAborted();
@@ -386,11 +386,36 @@ export function createInstanceConnection(deps: {
     listVersions: (...args) => invoke(bucket => bucket.listVersions(...args)),
     async watchFeed(options) {
       const { client, controller } = requireConnection();
-      const bucket = client.getBucket();
-      return watchHttpFeed({
-        getIndex: request => handleOperation(controller, () => bucket.getIndex(request)),
-        listFeed: request => handleOperation(controller, () => bucket.listFeed(request)),
-      }, options?.signal, controller.signal);
+      const stream = await handleOperation(controller, () => client.getBucket().watchFeed(options)).catch(error => {
+        controller.signal.throwIfAborted();
+        throw error;
+      });
+      if (controller.signal.aborted) {
+        await stream.return(undefined);
+        controller.signal.throwIfAborted();
+      }
+      const watched: AsyncGenerator<FeedHint> = {
+        async next() {
+          try {
+            controller.signal.throwIfAborted();
+            const next = await handleOperation(controller, () => stream.next());
+            controller.signal.throwIfAborted();
+            return next;
+          } catch (error) {
+            await stream.return(undefined);
+            controller.signal.throwIfAborted();
+            throw error;
+          }
+        },
+        return: value => stream.return(value),
+        throw: error => stream.throw(error),
+        [Symbol.asyncIterator]() { return watched; },
+      };
+      const asyncDispose = Reflect.get(Symbol, "asyncDispose");
+      if (typeof asyncDispose === "symbol") {
+        Object.defineProperty(watched, asyncDispose, { value: async () => { await stream.return(undefined); } });
+      }
+      return watched;
     },
   };
 

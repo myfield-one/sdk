@@ -1,21 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createRemoteClient } from "../src/remote/client.ts";
+import { FEED_TICKET, fakeWebSocketClass, feedTicketResponse } from "./helpers.mjs";
 
 const meta = { objectId: "note", versionId: "D", parentVersionIds: ["C"], extra: true };
 const head = { versionId: "D", headVersionMeta: meta };
 const hint = { objectId: "note", versionId: "D" };
 const code = expected => error => error.code === expected;
-function setup(handler) {
-  const calls = [];
+const collect = async stream => { const values = []; for await (const value of stream) values.push(value); return values; };
+function setup(handler, options = {}) {
+  const calls = [], sockets = [];
   const remote = createRemoteClient({ apiBase: "https://api.example.com", bucketId: "bucket", mfid: "alias",
     getCredential: () => ({ token: "token" }), fetch: async (url, init) => {
       calls.push({ url: new URL(url), ...init });
       return handler(calls.at(-1));
     },
+    WebSocket: fakeWebSocketClass(sockets), ...options,
   }).getBucket();
-  return { remote, calls };
+  return { remote, calls, sockets };
 }
+const tick = () => new Promise(resolve => setImmediate(resolve));
+async function opened(options = {}) {
+  const env = setup(() => feedTicketResponse(options.expiresInMs), options.client);
+  const opening = env.remote.watchFeed(options.watch);
+  await tick();
+  return { ...env, opening, socket: env.sockets[0] };
+}
+
 for (const history of [null, [], ["D", "C", "A"], ["D"]]) {
   test(`current preserves ancestry evidence ${JSON.stringify(history)}`, async () => {
     const value = { ...head, history };
@@ -113,120 +124,203 @@ test("invalid pagination fails before HTTP without imposing a Worker maximum", a
   }
   assert.equal(calls.length, 0);
 });
-test("watchFeed is ready with an empty snapshot cursor and paces historical pages", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const flush = () => new Promise(resolve => setImmediate(resolve));
-  const { remote, calls } = setup(call => {
-    if (call.url.pathname.endsWith("objects:index")) {
-      return Response.json({ bucketId: "bucket", objects: [], feedCursor: null, hasMoreFeed: true });
-    }
-    const cursor = call.url.searchParams.get("cursor");
-    if (cursor === null) return Response.json({
-      entries: [{ ...hint, versionId: "E" }, { ...hint, versionId: "F", extra: true }], cursor: "page:1", hasMore: true,
-    });
-    assert.equal(cursor, "page:1");
-    return Response.json({ entries: [{ ...hint, versionId: "G" }], cursor: "page:2", hasMore: false });
-  });
-  const stream = await remote.watchFeed();
+test("watchFeed exchanges a ticket, opens the socket and waits for readiness", async () => {
+  const { remote, calls, sockets } = setup(() => feedTicketResponse());
+  let isOpen = false;
+  const opening = remote.watchFeed().then(stream => { isOpen = true; return stream; });
+  await tick();
   assert.equal(calls.length, 1);
-  assert.deepEqual(await stream.next(), { done: false, value: { ...hint, versionId: "F" } });
-  const nextPage = stream.next();
-  await flush();
-  t.mock.timers.tick(59_999);
-  await flush();
-  assert.equal(calls.length, 2);
-  t.mock.timers.tick(1);
-  assert.deepEqual(await nextPage, { done: false, value: { ...hint, versionId: "G" } });
-  const pending = stream.next();
-  await stream.return(undefined);
-  assert.equal((await pending).done, true);
-  assert.equal(calls.length, 3);
-  assert.ok(calls.every(call => !call.url.pathname.endsWith("/stream")));
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].url.pathname, "/v1/api/sync/buckets/bucket/feed/ticket");
+  assert.equal(calls[0].headers.get("authorization"), "Bearer token");
+  const [socket] = sockets;
+  assert.equal(socket.url.href, "wss://api.example.com/v1/api/sync/buckets/bucket/feed/socket");
+  assert.deepEqual(socket.protocols, ["myfield.feed.v1", `myfield.ticket.${FEED_TICKET}`]);
+  assert.equal(socket.url.href.includes(FEED_TICKET), false);
+  socket.open();
+  await tick();
+  assert.equal(isOpen, false);
+  socket.ready();
+  const iterator = await opening;
+  assert.equal(isOpen, true);
+  socket.message({ type: "future" });
+  socket.message({ type: "hints", entries: [{ ...hint, bucketId: "bucket" }, { objectId: "other", versionId: "E" }] });
+  socket.serverClose(1000);
+  const values = [];
+  await assert.rejects(async () => { for await (const value of iterator) values.push(value); }, code("NETWORK_ERROR"));
+  assert.deepEqual(values, [hint, { objectId: "other", versionId: "E" }]);
+  assert.equal(calls.length, 1);
 });
-
-test("watchFeed retries a temporary failure and backs off when the feed stays quiet", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
-  const flush = () => new Promise(resolve => setImmediate(resolve));
-  let poll = 0;
-  const { remote, calls } = setup(call => {
-    if (call.url.pathname.endsWith("objects:index")) {
-      return Response.json({ bucketId: "bucket", objects: [], feedCursor: "", hasMoreFeed: false });
-    }
-    poll++;
-    if (poll === 2) return Response.json({}, { status: 503, headers: { "Retry-After": "180" } });
-    return Response.json({ entries: poll === 3 ? [hint] : [], cursor: poll >= 3 ? "new" : "", hasMore: false });
-  });
-  const abort = new AbortController();
-  const stream = await remote.watchFeed({ signal: abort.signal });
-  const next = stream.next();
-  await flush();
-  assert.equal(calls.length, 2);
-  t.mock.timers.tick(59_999);
-  await flush();
-  assert.equal(calls.length, 2);
-  t.mock.timers.tick(1);
-  await flush();
-  assert.equal(calls.length, 3);
-  t.mock.timers.tick(179_999);
-  await flush();
-  assert.equal(calls.length, 3);
-  t.mock.timers.tick(1);
-  assert.deepEqual(await next, { value: hint, done: false });
-  const pending = stream.next();
-  const rejected = assert.rejects(pending, { name: "AbortError" });
-  await flush();
-  t.mock.timers.tick(60_000);
-  await flush();
-  assert.equal(calls.length, 5);
-  abort.abort();
-  await rejected;
+test("an http apiBase opens ws and ticket errors surface without a socket", async () => {
+  const sockets = [];
+  const local = createRemoteClient({ apiBase: "http://localhost:8787", bucketId: "bucket", mfid: "alias",
+    getCredential: () => ({ token: "token" }), fetch: async () => feedTicketResponse(),
+    WebSocket: fakeWebSocketClass(sockets),
+  }).getBucket();
+  const opening = local.watchFeed();
+  await tick();
+  assert.equal(sockets[0].url.protocol, "ws:");
+  sockets[0].ready();
+  await (await opening).return();
+  const unavailable = setup(() => Response.json({ code: "FEED_TRANSPORT_UNAVAILABLE", details: { retryable: false } }, { status: 503 }));
+  await assert.rejects(unavailable.remote.watchFeed(), error => error.code === "FEED_TRANSPORT_UNAVAILABLE" && !error.retryable);
+  assert.equal(unavailable.sockets.length, 0);
+  const revoked = setup(() => Response.json({ code: "GRANT_REVOKED", message: "grant revoked" }, { status: 403 }));
+  await assert.rejects(revoked.remote.watchFeed(), error => error.code === "GRANT_REVOKED" && error.status === 403 && !error.retryable);
+  assert.equal(revoked.sockets.length, 0);
 });
-
-test("watchFeed polls on schedule regardless of browser events", async t => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const flush = () => new Promise(resolve => setImmediate(resolve));
-  const page = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => true });
-  const browser = new EventTarget();
-  const documentDescriptor = Object.getOwnPropertyDescriptor(globalThis, "document");
-  const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "document", { value: page, configurable: true });
-  Object.defineProperty(globalThis, "window", { value: browser, configurable: true });
-  t.after(() => {
-    if (documentDescriptor) Object.defineProperty(globalThis, "document", documentDescriptor);
-    else delete globalThis.document;
-    if (windowDescriptor) Object.defineProperty(globalThis, "window", windowDescriptor);
-    else delete globalThis.window;
+test("a ticket route missing on an older API reports the transport as unavailable", async () => {
+  const missing = setup(() => new Response("Not found", { status: 404 }));
+  await assert.rejects(missing.remote.watchFeed(), error => error.code === "FEED_TRANSPORT_UNAVAILABLE"
+    && error.status === 404 && !error.retryable && error.cause?.code === "HTTP_ERROR");
+  assert.equal(missing.sockets.length, 0);
+  const coded = setup(() => Response.json({ code: "APP_BUCKET_NOT_FOUND" }, { status: 404 }));
+  await assert.rejects(coded.remote.watchFeed(), error => error.code === "APP_BUCKET_NOT_FOUND" && error.status === 404);
+  const failing = setup(() => new Response("Bad gateway", { status: 502 }));
+  await assert.rejects(failing.remote.watchFeed(), error => error.code === "HTTP_ERROR" && error.status === 502 && error.retryable);
+  assert.equal(coded.sockets.length + failing.sockets.length, 0);
+});
+for (const body of [{}, { ticket: "short", subscriptionExpiresAt: new Date().toISOString() },
+  { ticket: "bad ticket with spaces", subscriptionExpiresAt: new Date().toISOString() },
+  { ticket: FEED_TICKET, subscriptionExpiresAt: "never" }]) {
+  test(`invalid ticket responses fail before opening a socket: ${JSON.stringify(body)}`, async () => {
+    const { remote, sockets } = setup(() => Response.json(body));
+    await assert.rejects(remote.watchFeed(), code("INVALID_RESPONSE"));
+    assert.equal(sockets.length, 0);
   });
-
-  let polls = 0;
-  const { remote, calls } = setup(call => {
-    if (call.url.pathname.endsWith("objects:index")) {
-      return Response.json({ bucketId: "bucket", objects: [], feedCursor: "baseline", hasMoreFeed: false });
+}
+test("a missing WebSocket implementation reports an unavailable transport", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
+  delete globalThis.WebSocket;
+  try {
+    const { remote } = setup(() => feedTicketResponse(), { WebSocket: undefined });
+    await assert.rejects(remote.watchFeed(), code("FEED_TRANSPORT_UNAVAILABLE"));
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "WebSocket", previous);
+  }
+});
+for (const [message, label] of [[{ type: "hints", entries: [hint] }, "hint before readiness"], ["not-json", "invalid JSON"], ["[]", "non-object"]]) {
+  test(`malformed socket messages fail without reconnecting: ${label}`, async () => {
+    const { opening, socket, calls, sockets } = await opened();
+    socket.open();
+    socket.message(message);
+    await assert.rejects(opening, code("INVALID_RESPONSE"));
+    assert.deepEqual(socket.closeCalls, [{ code: 1000, reason: "client closed" }]);
+    assert.equal(calls.length, 1); assert.equal(sockets.length, 1);
+  });
+}
+test("an invalid hint after readiness fails the stream", async () => {
+  const { opening, socket } = await opened();
+  socket.ready();
+  const iterator = await opening;
+  socket.message({ type: "hints", entries: [hint, {}] });
+  await assert.rejects(iterator.next(), code("INVALID_RESPONSE"));
+  assert.equal(socket.closeCalls.length, 1);
+});
+for (const [closeCode, expected, afterReady] of [
+  [4001, error => error.code === "FEED_SUBSCRIPTION_EXPIRED" && error.retryable && error.retryAfterMs === 0, true],
+  [4003, error => error.code === "GRANT_REVOKED" && error.status === 403 && !error.retryable, true],
+  [1011, error => error.code === "NETWORK_ERROR" && error.retryable && error.message === "Feed socket closed", true],
+  [1006, error => error.code === "NETWORK_ERROR" && error.retryable && error.message === "Feed socket could not connect", false],
+]) {
+  test(`close code ${closeCode} maps to a typed feed error`, async () => {
+    const { opening, socket } = await opened();
+    if (!afterReady) {
+      socket.serverClose(closeCode);
+      await assert.rejects(opening, expected);
+      return;
     }
-    polls++;
-    return Response.json(polls === 1
-      ? { entries: [], cursor: "baseline", hasMore: false }
-      : { entries: [hint], cursor: "changed", hasMore: false });
+    socket.ready();
+    const iterator = await opening;
+    const pending = iterator.next();
+    socket.serverClose(closeCode);
+    await assert.rejects(pending, expected);
   });
-  const feed = await remote.watchFeed();
-  t.after(() => feed.return(undefined));
-  const next = feed.next();
-  await flush();
-  assert.equal(calls.length, 2);
-
-  t.mock.timers.tick(59_999);
-  for (const event of ["focus", "pageshow", "online"]) browser.dispatchEvent(new Event(event));
-  page.dispatchEvent(new Event("visibilitychange"));
-  await flush();
-  assert.equal(calls.length, 2);
-
-  t.mock.timers.tick(1);
-  assert.deepEqual(await next, { value: hint, done: false });
-  assert.equal(calls.length, 3);
-  const waiting = feed.next();
-  await flush();
-  await feed.return(undefined);
-  assert.equal((await waiting).done, true);
-  t.mock.timers.tick(60_000);
-  assert.equal(calls.length, 3);
+}
+test("closing an opened stream before iteration closes the socket", async () => {
+  const { opening, socket, calls } = await opened();
+  socket.ready();
+  const iterator = await opening;
+  await iterator.return();
+  assert.deepEqual(socket.closeCalls, [{ code: 1000, reason: "client closed" }]);
+  assert.equal(calls.length, 1);
+});
+test("abort during a pending read preserves its reason and closes the socket", async () => {
+  const controller = new AbortController();
+  const { opening, socket } = await opened({ watch: { signal: controller.signal } });
+  socket.ready();
+  const iterator = await opening;
+  const pending = iterator.next(), reason = new DOMException("Cancelled", "AbortError");
+  controller.abort(reason);
+  await assert.rejects(pending, error => error === reason);
+  assert.equal(socket.closeCalls.length, 1);
+});
+test("abort while awaiting readiness rejects watchFeed and closes the socket", async () => {
+  const controller = new AbortController();
+  const { opening, socket } = await opened({ watch: { signal: controller.signal } });
+  socket.open();
+  const reason = new DOMException("Cancelled opening", "AbortError");
+  controller.abort(reason);
+  await assert.rejects(opening, error => error === reason);
+  assert.equal(socket.closeCalls.length, 1);
+});
+test("buffered hints are not emitted after abort", async () => {
+  const controller = new AbortController();
+  const { opening, socket } = await opened({ watch: { signal: controller.signal } });
+  socket.ready();
+  const iterator = await opening;
+  socket.message({ type: "hints", entries: [hint] });
+  const reason = new DOMException("Stale", "AbortError");
+  controller.abort(reason);
+  await assert.rejects(iterator.next(), error => error === reason);
+});
+test("heartbeat pings, accepts pong and fails after a missed pong", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const { opening, socket } = await opened();
+  socket.ready();
+  const iterator = await opening;
+  t.mock.timers.tick(50_000);
+  assert.deepEqual(socket.sent, ["ping"]);
+  socket.message("pong");
+  t.mock.timers.tick(50_000);
+  assert.deepEqual(socket.sent, ["ping", "ping"]);
+  const pending = iterator.next();
+  t.mock.timers.tick(15_000);
+  await assert.rejects(pending, error => error.code === "NETWORK_ERROR" && error.message.includes("heartbeat"));
+  assert.equal(socket.closeCalls.length, 1);
+});
+for (const [label, connect] of [["stalled handshake", () => {}], ["open without ready", socket => socket.open()]]) {
+  test(`readiness times out as a retryable network error: ${label}`, async t => {
+    t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+    const { opening, socket } = await opened();
+    connect(socket);
+    t.mock.timers.tick(14_999);
+    assert.equal(socket.closeCalls.length, 0);
+    t.mock.timers.tick(1);
+    await assert.rejects(opening, error => error.code === "NETWORK_ERROR" && error.retryable &&
+      error.message.includes("did not become ready"));
+    assert.deepEqual(socket.closeCalls, [{ code: 1000, reason: "client closed" }]);
+  });
+}
+test("readiness clears the ready timeout", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const { opening, socket } = await opened();
+  t.mock.timers.tick(10_000);
+  socket.ready();
+  const iterator = await opening;
+  t.mock.timers.tick(20_000);
+  assert.equal(socket.closeCalls.length, 0);
+  socket.message({ type: "hints", entries: [hint] });
+  assert.deepEqual((await iterator.next()).value, hint);
+  await iterator.return();
+});
+test("the SDK closes before subscription expiry with a retry-now error", async t => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const { opening, socket } = await opened({ expiresInMs: 61_000 });
+  socket.ready();
+  const iterator = await opening;
+  const pending = iterator.next();
+  t.mock.timers.tick(1_500);
+  await assert.rejects(pending, error => error.code === "FEED_SUBSCRIPTION_EXPIRED" && error.retryAfterMs === 0);
+  assert.equal(socket.closeCalls.length, 1);
 });
