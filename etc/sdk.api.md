@@ -182,6 +182,7 @@ export type Instance = {
     readonly namespace: string;
     readonly remote: {
         getBucket(): RemoteBucket;
+        fetch(path: string, init?: RequestInit): Promise<Response>;
     };
     readonly state: BucketState;
     getBucket(): Bucket;

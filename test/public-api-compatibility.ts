@@ -3,6 +3,7 @@ import type * as Current from "@myfield/sdk";
 
 type Assert<T extends true> = T;
 type Equivalent<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false;
+type Extends<Next, Previous> = [Next] extends [Previous] ? true : false;
 type CheckBinaryInput = Assert<Equivalent<Published.BinaryInput, Current.BinaryInput>>;
 type CheckBinaryOptions = Assert<Equivalent<Published.BinaryOptions, Current.BinaryOptions>>;
 type CheckBucketBinaryValue = Assert<Equivalent<Published.BucketBinaryValue, Current.BucketBinaryValue>>;
@@ -11,7 +12,7 @@ type CheckBucketState = Assert<Equivalent<Published.BucketState, Current.BucketS
 type CheckListEntry = Assert<Equivalent<Published.ListEntry, Current.ListEntry>>;
 type CheckConnectOptions = Assert<Equivalent<Published.ConnectOptions, Current.ConnectOptions>>;
 type CheckBucket = Assert<Equivalent<Published.Bucket, Current.Bucket>>;
-type CheckInstance = Assert<Equivalent<Published.Instance, Current.Instance>>;
+type CheckInstance = Assert<Extends<Current.Instance, Published.Instance>>;
 type CheckNotConnectedError = Assert<Equivalent<Published.NotConnectedError, Current.NotConnectedError>>;
 type CheckOfflineError = Assert<Equivalent<Published.OfflineError, Current.OfflineError>>;
 type CheckRequestOptions = Assert<Equivalent<Published.RequestOptions, Current.RequestOptions>>;
@@ -30,4 +31,4 @@ type CheckRemoteBucket = Assert<Equivalent<Published.RemoteBucket, Current.Remot
 type CheckClientErrorOptions = Assert<Equivalent<Published.ClientErrorOptions, Current.ClientErrorOptions>>;
 type CheckClientError = Assert<Equivalent<Published.ClientError, Current.ClientError>>;
 type CheckInstanceKey = Assert<Equivalent<Published.InstanceKey, Current.InstanceKey>>;
-type CheckFactory = Assert<Equivalent<typeof Published.createInstance, typeof Current.createInstance>>;
+type CheckFactory = Assert<Extends<typeof Current.createInstance, typeof Published.createInstance>>;

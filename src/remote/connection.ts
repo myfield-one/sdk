@@ -290,7 +290,8 @@ export function createInstanceConnection(deps: {
         try { access = await auth.getBucketAccess(bucketId); }
         catch (error) { signal.throwIfAborted(); throw notAuthorized("Bucket authorization is unusable", error); }
         if (access.resourceId !== `urn:myfield:bucket:${access.bucketId}`) throw notAuthorized("Grant and bucket key identify different resources");
-        const getCredential = async (forceRefresh = forceSessionRefresh) => {
+        const getCredential = async (forceRefresh?: boolean) => {
+          forceRefresh ||= forceSessionRefresh;
           signal.throwIfAborted();
           let session;
           try { session = await auth.getSession(bucketId, { forceRefresh }); }
@@ -467,11 +468,17 @@ export function createInstanceConnection(deps: {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    remote: { getBucket: (...args: unknown[]) => {
-      assertUsable();
-      if (args.length) throw new ClientError("INVALID_INPUT", "getBucket takes no arguments");
-      return remote;
-    } },
+    remote: {
+      getBucket: (...args: unknown[]) => {
+        assertUsable();
+        if (args.length) throw new ClientError("INVALID_INPUT", "getBucket takes no arguments");
+        return remote;
+      },
+      async fetch(path: string, init?: RequestInit): Promise<Response> {
+        const { client, controller } = requireConnection();
+        return handleOperation(controller, () => client.fetch(path, init));
+      },
+    },
     async getKey(): Promise<InstanceKey | null> {
       if (disposed) throw new ClientError("INVALID_STATE", "Instance runtime has stopped");
       const appId = storageAppId();

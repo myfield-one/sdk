@@ -1689,3 +1689,57 @@ test("getBucketKey follows connection state like other Remote methods", async t 
   stop(instance);
   await assert.rejects(remote.getBucketKey(), code("INVALID_STATE"));
 });
+
+test("remote.fetch sends the Instance session to API paths, refreshes once and disconnects only when the refresh is revoked", async t => {
+  const env = browser(t), instance = env.instance();
+  await assert.rejects(instance.remote.fetch("publish", { method: "POST" }), code("NOT_AUTHORIZED"));
+  const connecting = instance.connect(); await env.approve(); await connecting;
+  const initialCalls = env.calls.length;
+  for (const path of ["", "https:publish", "https://api.example.test/v1/api/publish", "//other.example/publish",
+    "/publish", "/v1/api/publish", "../sync", "%2e%2e/sync", "publish/../../sync", "publish\\item", "publish#item", "?item=1", 1]) {
+    await assert.rejects(instance.remote.fetch(path), code("INVALID_INPUT"));
+  }
+  await assert.rejects(instance.remote.fetch("publish", { body: new ReadableStream() }), code("INVALID_INPUT"));
+  assert.equal(env.calls.length, initialCalls);
+  let sessions = 0;
+  env.setHandler(call => {
+    if (call.url.pathname.endsWith("instance-challenge")) return Response.json({ challengeId: "challenge", challenge: "value" });
+    if (call.url.pathname.endsWith("instance-session")) return Response.json({ credential: {
+      carrier: "bearer", token: `token-${++sessions}`, expiresAt: new Date(Date.now() + 3 * 3600_000).toISOString(),
+    } });
+    if (call.headers.get("authorization") === "Bearer token") return Response.json({ code: "PUBLISH_AUTH_REQUIRED" }, { status: 401 });
+    return Response.json({ code: "APP_POLICY_DENIED" }, { status: 403 });
+  });
+  const denied = await instance.remote.fetch("publish?scope=card", {
+    method: "POST", headers: { "content-type": "application/json", authorization: "Bearer forged" }, body: "{}",
+  });
+  assert.equal(denied.status, 403);
+  assert.deepEqual(await denied.json(), { code: "APP_POLICY_DENIED" });
+  const sent = env.calls.filter(call => call.url.pathname === "/v1/api/publish");
+  assert.deepEqual(sent.map(call => call.url.search), ["?scope=card", "?scope=card"]);
+  assert.deepEqual(sent.map(call => call.headers.get("authorization")), ["Bearer token", "Bearer token-1"]);
+  assert.equal(sent[1].url.origin, "https://api.example.test");
+  assert.equal(sent[1].credentials, "omit");
+  assert.equal(sent[1].redirect, "error");
+  assert.equal(new TextDecoder().decode(sent[1].body), "{}");
+  assert.equal(sent[1].headers.get("x-myfield-mfid"), null);
+  assert.equal(instance.state, "connected");
+
+  env.setHandler(call => call.url.pathname.startsWith("/v1/api/auth/")
+    ? Response.json({ credential: { carrier: "bearer", token: "next", expiresAt: new Date(Date.now() + 3 * 3600_000).toISOString() },
+      challengeId: "challenge", challenge: "value" })
+    : Response.json({ code: "MISSING_OWNER_PROOF" }, { status: 401 }));
+  const unrelated = await instance.remote.fetch("publish/" + "a".repeat(32), { method: "DELETE", body: "{}" });
+  assert.equal(unrelated.status, 401);
+  assert.deepEqual(await unrelated.json(), { code: "MISSING_OWNER_PROOF" });
+  assert.equal(instance.state, "connected");
+
+  env.setHandler(call => {
+    if (call.url.pathname.endsWith("instance-challenge")) return Response.json({ challengeId: "challenge", challenge: "value" });
+    if (call.url.pathname.endsWith("instance-session")) return Response.json({ code: "GRANT_REVOKED" }, { status: 403 });
+    return Response.json({ code: "PUBLISH_AUTH_REQUIRED" }, { status: 401 });
+  });
+  await assert.rejects(instance.remote.fetch("publish", { method: "POST", body: "{}" }), code("NOT_AUTHORIZED"));
+  assert.equal(instance.state, "disconnected");
+  await assert.rejects(instance.remote.fetch("publish"), code("NOT_AUTHORIZED"));
+});
