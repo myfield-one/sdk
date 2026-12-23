@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createServer } from "node:http";
 import { ClientError } from "../src/index.ts";
 import { createRemoteClient } from "../src/remote/client.ts";
 
@@ -278,4 +279,102 @@ test("Remote client caches its bucket and shares the captured request context", 
   assert.equal(calls[1].headers.get("x-myfield-mfid"), options.mfid);
   assert.equal(calls[0].headers.get("authorization"), "Bearer first");
   assert.equal(calls[1].headers.get("authorization"), "Bearer second");
+});
+
+test("remote fetch refuses redirects that would carry the session off /v1/api/ or off the API origin", async t => {
+  const seen = [];
+  const listen = handler => new Promise(resolve => {
+    const server = createServer(handler).listen(0, "127.0.0.1", () => resolve(server));
+    t.after(() => server.close());
+  });
+  const other = await listen((request, response) => {
+    seen.push(["other", request.url, request.headers.authorization]);
+    response.end("{}");
+  });
+  const api = await listen((request, response) => {
+    seen.push(["api", request.url, request.headers.authorization]);
+    const target = request.url === "/v1/api/same" ? "/private" : `http://127.0.0.1:${other.address().port}/v1/api/x`;
+    if (request.url === "/private") return response.end("{}");
+    response.writeHead(302, { location: target }).end();
+  });
+  const remote = createRemoteClient({ ...options, apiBase: `http://127.0.0.1:${api.address().port}`,
+    getCredential: () => ({ token: "secret" }) });
+  for (const path of ["same", "cross"]) {
+    await assert.rejects(remote.fetch(path, { redirect: "follow" }), errorCode("NETWORK_ERROR"));
+  }
+  assert.deepEqual(seen, [["api", "/v1/api/same", "Bearer secret"], ["api", "/v1/api/cross", "Bearer secret"]]);
+});
+
+async function until(check, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for the request");
+    await new Promise(resolve => setTimeout(resolve, 1));
+  }
+}
+
+function fetchClient(status) {
+  const calls = [], gates = [deferred(), deferred()];
+  let credentials = 0;
+  const remote = createRemoteClient({ ...options,
+    getCredential: async () => { const n = ++credentials; await gates[n - 1]?.promise; return { token: `token-${n}` }; },
+    fetch: async (url, init) => {
+      calls.push({ url, ...init, headers: new Headers(init.headers), body: init.body && new Uint8Array(init.body) });
+      return json({}, { status: status(calls.length) });
+    },
+  });
+  return { remote, calls, gates, credentialCount: () => credentials };
+}
+
+test("remote fetch fixes the request when called and retries it with only a new session", async () => {
+  const { remote, calls, gates } = fetchClient(n => n === 1 ? 401 : 200);
+  const bytes = new Uint8Array([1]);
+  const headers = new Headers({ "x-test": "original", "content-type": "application/octet-stream" });
+  const init = { method: "put", mode: "cors", cache: "no-store", headers, body: bytes, signal: new AbortController().signal };
+  const pending = remote.fetch("publish", init);
+  const mutate = step => {
+    bytes[0] = step; headers.set("x-test", `changed-${step}`);
+    Object.assign(init, { method: "DELETE", mode: "no-cors", cache: "reload", headers: { "x-test": "replaced" },
+      body: "replaced", signal: AbortSignal.abort() });
+  };
+  mutate(2);
+  gates[0].resolve();
+  await until(() => calls.length === 1);
+  mutate(3);
+  gates[1].resolve();
+  assert.equal((await pending).status, 200);
+  assert.deepEqual(calls.map(call => [call.method, call.mode, call.cache, call.signal.aborted,
+    call.headers.get("x-test"), call.headers.get("authorization"), [...call.body]]), [
+    ["PUT", "cors", "no-store", false, "original", "Bearer token-1", [1]],
+    ["PUT", "cors", "no-store", false, "original", "Bearer token-2", [1]],
+  ]);
+});
+
+test("remote fetch resends the same multipart bytes and boundary on retry", async () => {
+  const { remote, calls, gates } = fetchClient(n => n === 1 ? 401 : 200);
+  const form = new FormData();
+  form.append("field", "value");
+  form.append("file", new Blob(["abc"]), "a.txt");
+  const pending = remote.fetch("publish", { method: "POST", body: form });
+  form.set("field", "changed");
+  gates[0].resolve(); gates[1].resolve();
+  assert.equal((await pending).status, 200);
+  const [first, retry] = calls;
+  const type = first.headers.get("content-type");
+  assert.match(type, /^multipart\/form-data; boundary=/);
+  assert.equal(retry.headers.get("content-type"), type);
+  assert.deepEqual(retry.body, first.body);
+  const text = new TextDecoder().decode(first.body);
+  assert.ok(text.includes(type.split("boundary=")[1]));
+  assert.ok(text.includes("value") && !text.includes("changed"));
+});
+
+test("remote fetch rejects unsupported modes and invalid requests before asking for a session", async () => {
+  const { remote, calls, credentialCount } = fetchClient(() => 200);
+  for (const init of [{ mode: "no-cors" }, { mode: "same-origin" }, { mode: "navigate" },
+    { headers: { "bad header": "x" } }, { method: "GET", body: "x" }, { method: "HEAD", body: "x" }]) {
+    await assert.rejects(remote.fetch("publish", init), errorCode("INVALID_INPUT"));
+  }
+  assert.equal(credentialCount(), 0);
+  assert.equal(calls.length, 0);
 });

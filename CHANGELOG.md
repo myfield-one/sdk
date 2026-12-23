@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.4
+
+- Add `instance.remote.fetch()` for authenticated API requests.
+
 ## 0.9.3
 
 - Use HTTP polling for `watchFeed()` with the existing hint format.

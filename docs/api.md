@@ -269,6 +269,8 @@ retaining keys and objects.
 
 `commit()` submits app-encoded metadata and encrypted bytes against
 `expectedHeadVersionId`; null requests creation. The app owns encryption and merge.
+A CAS rejection returns `{ok:false, reason}`. Other failures throw `ClientError`.
+After an uncertain failure, preserve version IDs, bytes and local edits.
 
 `getBucketKey()` returns `{ bucketId, keyId, cryptoKey }` for encrypting Remote
 payloads: the remote bucket ID used in API paths and the granted key as a
@@ -278,9 +280,17 @@ connect instead of persisting it. It makes no request, so revocation shows up on
 after another Remote call fails. Rejections: `NOT_AUTHORIZED`, `AbortError`,
 `INVALID_STATE`.
 
-CAS rejection returns `{ok:false, reason}`; other failures throw `ClientError`.
-After an uncertain failure, preserve version IDs, bytes and local edits.
-All Remote requests support cancellation with `{ signal }` and do not automatically retry.
+Remote bucket requests support cancellation with `{ signal }` and do not automatically retry.
+
+### Authenticated API requests
+
+`instance.remote.fetch(path, init?)` works like `fetch` for MyField API
+requests and adds the Instance session. `path` is relative to `/v1/api/`,
+such as `publish?scope=card`. Omit `mode` or use `cors`. Streaming bodies are
+rejected, cookies are omitted, and redirects are refused. It returns the
+`Response`; check its status. On `401`, the SDK refreshes the session and
+retries once. If the authorization was revoked, the Instance disconnects and
+the call fails with `NOT_AUTHORIZED`.
 
 ### Discovery and change hints
 
